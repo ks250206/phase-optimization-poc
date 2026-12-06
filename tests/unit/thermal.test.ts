@@ -149,6 +149,28 @@ describe("thermal model", () => {
     }
   });
 
+  it("certifies multi-liquid equilibria anywhere in the tetrahedron (S-poor, hot)", () => {
+    const sys = createTruthModel(SCENARIOS.S7).thermal!;
+    // Formerly missed: a liquid basin no grid minimum resolves, and two or
+    // three coexisting liquids where column generation stalled.
+    const cases: [number[], number][] = [
+      [[0.388938, 0.565081, 0, 0.045981], 974.5],
+      [[0.25945, 0.125329, 0.068795, 0.546426], 934.1],
+      [[0.046939, 0.206475, 0.207831, 0.538755], 899.2],
+      [[0.002947, 0.140788, 0.342113, 0.514152], 1182.4],
+    ];
+    const rng = createRng(31);
+    for (let i = 0; i < 80; i++)
+      cases.push([Array.from(randomComposition(rng)), 900 + 1100 * rng.next()]);
+    for (const [c, t] of cases) {
+      const x = normalize(c);
+      const eq = sys.solve(x, t);
+      const { worst, residual } = certificateViolation(sys, x, t, eq);
+      expect(residual).toBeLessThan(1e-7);
+      expect(worst).toBeGreaterThan(-1e-6);
+    }
+  });
+
   it("compounds melt: solid at low T, liquid at high T", () => {
     const sys = createTruthModel(SCENARIOS.S7).thermal!;
     for (const f of ["Li3PS4", "Li4GeS4", "Li2S", "GeS2"]) {
