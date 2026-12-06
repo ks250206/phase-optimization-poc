@@ -263,12 +263,18 @@ interface Entry {
 
 /** Below this Euclidean distance two liquid columns belong to the same liquid. */
 const LIQUID_MERGE = 0.06;
+/** LP liquid columns closer than this are refined as one liquid. */
+const LIQUID_GROUP = 0.2;
 const PIVOT_TOL = 1e-11;
 const COST_TOL = 1e-10;
 /** Reduced-cost tolerance of the optimality certificates (eV/atom). */
 const CERT_TOL = 1e-9;
 /** Grid basins above the plane by more than this are not refined by Newton. */
 const START_GAP = 0.08;
+/** Element amount (atoms per atom of x) below which a liquid holds a negligible trace. */
+const TRACE = 1e-30;
+/** Slope points (not grid minima) start Newton only this close to the plane. */
+const SLOPE_GAP = 0.04;
 
 export interface ThermalSystemOptions {
   /** Resolution of the liquid grid used for the first LP and global checks. */
@@ -278,15 +284,19 @@ export interface ThermalSystemOptions {
 }
 
 /**
- * Equilibrium solver for line compounds plus one quaternary liquid.
+ * Equilibrium solver for line compounds plus one quaternary liquid model
+ * (which may split into several coexisting liquids: miscibility gaps).
  *
  * 1. Solid fast path: locate x in the solids-only lower hull at T. If no
  *    liquid composition lies below that facet's supporting plane (grid scan +
- *    one Newton pricing run), the solid assemblage is the equilibrium.
+ *    Newton pricing from several grid starts), the solid assemblage is the
+ *    equilibrium.
  * 2. Otherwise a revised-simplex LP over the solids, the liquid grid and the
  *    homogeneous liquid at x picks an approximate assemblage, which an
- *    active-set Newton step refines to the exact liquid composition.
- * 3. If that fails its certificate (nothing below the liquid's tangent
+ *    active-set Newton step refines to exact liquid compositions (one or
+ *    more liquids; a solid or liquid found below the common tangent plane
+ *    enters).
+ * 3. If that fails its certificate (nothing below the common tangent
  *    plane), column generation on the continuous liquid continues until the
  *    LP duals admit no improving liquid composition.
  */
@@ -425,12 +435,20 @@ export class ThermalSystem {
 
   /** True when no liquid composition on the face lies below the plane mu. */
   /**
-   * Newton starting points for liquid pricing under the plane mu: the local
-   * minima of G_L − mu·y on the liquid grid restricted to the face (one per
-   * basin the grid resolves), lowest first. Returns null when a grid point
-   * already lies below the plane by more than the tolerance.
+   * Newton starting points for liquid pricing under the plane mu, lowest
+   * G_L − mu·y first, on the liquid grid restricted to the face: every grid
+   * local minimum within START_GAP of the plane, plus slope points within
+   * SLOPE_GAP that no chosen point neighbours (a coarse grid can hide a basin
+   * between its points), at most `limit`. Returns null when a grid point
+   * already lies below the plane by more than `tol`.
    */
-  private gridStarts(lv: Level, mu: ArrayLike<number>, mask: number, limit = 8): number[] | null {
+  private gridStarts(
+    lv: Level,
+    mu: ArrayLike<number>,
+    mask: number,
+    limit = 8,
+    tol = CERT_TOL,
+  ): number[] | null {
     const c = lv.gridC;
     const np = lv.gridG.length;
     const r = new Float64Array(np).fill(Infinity);
@@ -442,22 +460,35 @@ export class ThermalSystem {
           mu[1]! * c[4 * k + 1]! +
           mu[2]! * c[4 * k + 2]! +
           mu[3]! * c[4 * k + 3]!);
-      if (r[k]! < -CERT_TOL) return null;
+      if (r[k]! < -tol) return null;
     }
-    const minima: number[] = [];
-    for (let k = 0; k < np; k++) {
-      if (r[k] === Infinity) continue;
+    // Greedy selection in order of r: a point is taken unless a grid neighbour
+    // was taken before it. Every grid local minimum is taken (its neighbours
+    // all come later); so are points on slopes the coarse grid flattens, which
+    // can hide a basin between grid points.
+    const order: number[] = [];
+    for (let k = 0; k < np; k++) if (r[k]! < START_GAP) order.push(k);
+    if (order.length === 0) {
+      let best = -1;
+      for (let k = 0; k < np; k++) if (best < 0 || r[k]! < r[best]!) best = k;
+      return [best];
+    }
+    order.sort((p, q) => r[p]! - r[q]!);
+    const taken = new Uint8Array(np);
+    const out: number[] = [];
+    for (const k of order) {
+      let free = true;
       let isMin = true;
-      for (let q = this.gridNbStart[k]!; q < this.gridNbStart[k + 1]! && isMin; q++)
+      for (let q = this.gridNbStart[k]!; q < this.gridNbStart[k + 1]! && free; q++) {
+        if (taken[this.gridNb[q]!]) free = false;
         if (r[this.gridNb[q]!]! < r[k]!) isMin = false;
-      if (isMin) minima.push(k);
+      }
+      if (!free || (!isMin && r[k]! >= SLOPE_GAP)) continue;
+      taken[k] = 1;
+      out.push(k);
+      if (out.length >= limit) break;
     }
-    minima.sort((p, q) => r[p]! - r[q]!);
-    // A basin whose grid minimum sits far above the plane cannot dip below it
-    // between grid points (curvature bound of the model on a 1/12 grid).
-    let m = 0;
-    while (m < minima.length && m < limit && r[minima[m]!]! < START_GAP) m++;
-    return minima.slice(0, Math.max(1, m));
+    return out;
   }
 
   /**
@@ -471,15 +502,36 @@ export class ThermalSystem {
     face: readonly number[],
     mask: number,
     x: ArrayLike<number>,
+    found: Float64Array = new Float64Array(4),
+    tol = CERT_TOL,
   ): boolean {
-    const starts = this.gridStarts(lv, mu, mask);
-    if (!starts) return false;
-    if (face.length < 2) return true;
     const c = lv.gridC;
-    const y = new Float64Array(4);
+    const starts = this.gridStarts(lv, mu, mask, 8, tol);
+    if (!starts) {
+      // A grid point is already below: report the lowest one, refined.
+      let best = -1;
+      let bestR = Infinity;
+      for (let k = 0; k < lv.gridG.length; k++) {
+        if ((lv.gridMask[k]! & ~mask) !== 0) continue;
+        const r =
+          lv.gridG[k]! -
+          (mu[0]! * c[4 * k]! +
+            mu[1]! * c[4 * k + 1]! +
+            mu[2]! * c[4 * k + 2]! +
+            mu[3]! * c[4 * k + 3]!);
+        if (r < bestR) {
+          bestR = r;
+          best = k;
+        }
+      }
+      if (face.length < 2) found.set(c.subarray(4 * best, 4 * best + 4));
+      else this.price(lv, mu, face, c.subarray(4 * best, 4 * best + 4), found);
+      return false;
+    }
+    if (face.length < 2) return true;
     for (const k of starts)
-      if (this.price(lv, mu, face, c.subarray(4 * k, 4 * k + 4), y) < -CERT_TOL) return false;
-    return this.price(lv, mu, face, x, y) >= -CERT_TOL;
+      if (this.price(lv, mu, face, c.subarray(4 * k, 4 * k + 4), found) < -tol) return false;
+    return this.price(lv, mu, face, x, found) >= -tol;
   }
 
   private solveWithLiquid(
@@ -654,15 +706,8 @@ export class ThermalSystem {
     };
 
     for (let round = 0; round < 40; round++) {
-      // Exact refinement of a single-liquid assemblage, with certificate.
-      const polished = this.polish(
-        x,
-        lv,
-        face,
-        current(),
-        (comp, g) => push(comp, g, -1),
-        (j) => reducedWith(mu, j),
-      );
+      // Exact refinement of the assemblage (solids + liquids), with certificate.
+      const polished = this.polish(x, lv, face, current(), (comp, g) => push(comp, g, -1));
       if (polished.ok) return this.result(polished.entries, polished.mu, iterations, added);
       // Several carrying liquid columns: try the single liquid at their mean.
       let lw = 0;
@@ -700,14 +745,18 @@ export class ThermalSystem {
   }
 
   /**
-   * Active-set refinement of an assemblage with one liquid: with solids S
-   * fixed, the liquid holds z = x - C_S lambda_S and the Gibbs energy
-   * F(lambda_S) = g_S·lambda_S + |z| G_L(z / |z|) is smooth (convex for a
-   * convex liquid), so projected Newton steps give the exact liquid. Solids
-   * whose amount reaches zero leave; a solid below the liquid's tangent plane
-   * enters. The result is certified when no solid and no liquid composition
-   * lies below that plane. A failed attempt still adds its liquid column to
-   * the pool, which speeds up column generation.
+   * Active-set refinement of an assemblage with liquids. The LP's carrying
+   * liquid columns are grouped into liquids (columns closer than
+   * LIQUID_GROUP form one). With z_i the element amounts of liquid i, the
+   * first liquid holds the rest of x, z_0 = x − C_S λ_S − Σ_{i>0} z_i, and
+   * F(λ_S, z_1..z_k) = g_S·λ_S + Σ_i H(z_i) with H(z) = |z| G_L(z/|z|) is
+   * smooth, so projected Newton steps give the exact liquids. Solids whose
+   * amount reaches zero leave, liquids that vanish or meet merge away; a solid
+   * below the common tangent plane enters, and so does a liquid below it
+   * (miscibility gaps). The result is certified when the liquids share one
+   * tangent plane and no solid and no liquid composition lies below it. Every
+   * attempt adds its liquids to the column pool, which speeds up column
+   * generation.
    */
   private polish(
     x: ArrayLike<number>,
@@ -715,145 +764,304 @@ export class ThermalSystem {
     face: readonly number[],
     entries: readonly Entry[],
     addLiquid: (comp: ArrayLike<number>, g: number) => number,
-    _reduced: (j: number) => number,
   ): { ok: true; entries: Entry[]; mu: Float64Array } | { ok: false } {
     const t = lv.t;
+    const m = face.length;
+    const mask = face.reduce((acc, e) => acc | (1 << e), 0);
     const carrying = entries.filter((en) => en.amount > this.eps);
-    const liquids = carrying.filter((en) => en.solid < 0);
-    if (liquids.length === 0) return { ok: false };
-    let lw = 0;
-    const ymean = [0, 0, 0, 0];
-    for (const l of liquids) {
-      lw += l.amount;
-      for (let e = 0; e < 4; e++) ymean[e]! += l.amount * l.comp[e]!;
+    // Liquids: element amounts z (4 entries, face only), grouped by composition.
+    const groups: { z: number[]; y: number[]; w: number }[] = [];
+    for (const en of carrying) {
+      if (en.solid >= 0) continue;
+      const g = groups.find(
+        (q) => Math.hypot(...[0, 1, 2, 3].map((e) => q.y[e]! / q.w - en.comp[e]!)) < LIQUID_GROUP,
+      );
+      if (g) {
+        g.w += en.amount;
+        for (let e = 0; e < 4; e++) {
+          g.y[e]! += en.amount * en.comp[e]!;
+          g.z[e]! += en.amount * en.comp[e]!;
+        }
+      } else
+        groups.push({
+          z: en.comp.map((v) => en.amount * v),
+          y: en.comp.map((v) => en.amount * v),
+          w: en.amount,
+        });
     }
-    for (let e = 0; e < 4; e++) ymean[e]! /= lw;
-    // Far-apart liquid columns may be a genuine miscibility gap: not handled here.
-    for (const l of liquids)
-      if (
-        Math.hypot(
-          l.comp[0]! - ymean[0]!,
-          l.comp[1]! - ymean[1]!,
-          l.comp[2]! - ymean[2]!,
-          l.comp[3]! - ymean[3]!,
-        ) > 0.2
-      )
-        return { ok: false };
-
+    if (groups.length === 0) return { ok: false };
+    // Liquid 0 takes the rest of x, so it must hold every element in bulk
+    // (a trace amount would be a difference of large numbers): take the one
+    // whose scarcest element is most abundant. The others need every face
+    // element (a grid column may lack one), so give them a trace of it.
+    const scarcest = (g: { y: number[]; w: number }) => Math.min(...face.map((e) => g.y[e]! / g.w));
+    groups.sort((p, q) => scarcest(q) - scarcest(p) || q.w - p.w);
+    for (const g of groups.slice(1)) for (const e of face) g.z[e] = Math.max(g.z[e]!, 1e-6 * g.w);
     let act = carrying.filter((en) => en.solid >= 0).map((en) => ({ j: en.solid, l: en.amount }));
+    // Liquids 1..k-1 are variables; liquid 0 takes the rest of x.
+    let zs: Float64Array[] = groups.slice(1).map((g) => Float64Array.from(g.z));
+    if (act.length + zs.length + 1 > m) return { ok: false };
     const comp = (j: number) => this.phases[j]!.composition;
-    const z = [0, 0, 0, 0];
-    const yv = new Float64Array(4);
+    // Per-liquid state (liquid 0 first).
+    const maxLiq = 4;
+    const zAll = Array.from({ length: maxLiq }, () => new Float64Array(4));
+    const sAll = new Float64Array(maxLiq);
+    const gAll = new Float64Array(maxLiq);
+    const yAll = Array.from({ length: maxLiq }, () => new Float64Array(4));
+    const muAll = Array.from({ length: maxLiq }, () => new Float64Array(4));
+    const jacAll = Array.from({ length: maxLiq }, () => new Float64Array(16));
     const lg = new Float64Array(4);
     const lh = new Float64Array(16);
-    const muL = new Float64Array(4);
-    const jac = new Float64Array(16);
-    let sz = 0;
-    let gLiq = 0;
+    const ph = new Float64Array(16);
+    let nLiq = 0;
     // H(z) = |z| G_L(z/|z|): dH/dz_e = mu_e (tangent plane of G_L at y) and
     // d2H/dz_e dz_f = (P^T hess P)_ef / |z| with P_kl = delta_kl - y_k.
-    const evalAt = (): boolean => {
-      for (let e = 0; e < 4; e++) z[e] = x[e]!;
-      for (const a of act) {
-        const c = comp(a.j);
-        for (let e = 0; e < 4; e++) z[e]! -= a.l * c[e]!;
-      }
-      sz = 0;
+    const evalLiquid = (i: number): boolean => {
+      const z = zAll[i]!;
+      let sz = 0;
       for (const e of face) {
         if (!(z[e]! > 0)) return false;
         sz += z[e]!;
       }
+      const yv = yAll[i]!;
       yv.fill(0);
       for (const e of face) yv[e] = z[e]! / sz;
-      gLiq = liquidEval(this.liquid, yv, t, lg, lh);
+      const gl = liquidEval(this.liquid, yv, t, lg, lh);
       let yg = 0;
       for (const k of face) yg += yv[k]! * lg[k]!;
-      for (const e of face) muL[e] = gLiq + lg[e]! - yg;
-      const ph = new Float64Array(16); // (hess P)_kf
+      const mu = muAll[i]!;
+      for (const e of face) mu[e] = gl + lg[e]! - yg;
       for (const k of face)
         for (const f of face) {
           let v = 0;
           for (const l of face) v += lh[k * 4 + l]! * ((l === f ? 1 : 0) - yv[l]!);
           ph[k * 4 + f] = v;
         }
+      const jac = jacAll[i]!;
       for (const e of face)
         for (const f of face) {
           let v = 0;
           for (const k of face) v += ((k === e ? 1 : 0) - yv[k]!) * ph[k * 4 + f]!;
           jac[e * 4 + f] = v / sz;
         }
+      for (const e of face)
+        for (const f of face)
+          if (f > e) jac[e * 4 + f] = jac[f * 4 + e] = 0.5 * (jac[e * 4 + f]! + jac[f * 4 + e]!);
+      sAll[i] = sz;
+      gAll[i] = gl;
+      return true;
+    };
+    const evalAt = (): boolean => {
+      nLiq = zs.length + 1;
+      const z0 = zAll[0]!;
+      for (let e = 0; e < 4; e++) z0[e] = x[e]!;
+      for (const a of act) {
+        const c = comp(a.j);
+        for (let e = 0; e < 4; e++) z0[e]! -= a.l * c[e]!;
+      }
+      for (let i = 1; i < nLiq; i++) {
+        zAll[i]!.set(zs[i - 1]!);
+        for (let e = 0; e < 4; e++) z0[e]! -= zs[i - 1]![e]!;
+      }
+      for (let i = 0; i < nLiq; i++) if (!evalLiquid(i)) return false;
       return true;
     };
     const objective = () => {
       let f = 0;
       for (const a of act) f += a.l * lv.solidG[a.j]!;
-      return f + sz * gLiq;
+      for (let i = 0; i < nLiq; i++) f += sAll[i]! * gAll[i]!;
+      return f;
+    };
+    // KKT residual: active solids and liquids off liquid 0's tangent plane.
+    const resid = () => {
+      let r = 0;
+      const mu0 = muAll[0]!;
+      for (const a of act) {
+        let v = lv.solidG[a.j]!;
+        for (const e of face) v -= mu0[e]! * comp(a.j)[e]!;
+        r = Math.max(r, Math.abs(v));
+      }
+      for (let i = 1; i < nLiq; i++)
+        for (const e of face) {
+          const d = muAll[i]![e]! - mu0[e]!;
+          // An element down to a negligible trace that would leave further
+          // changes F by less than its amount: complementary slackness.
+          if (d > 0 && zAll[i]![e]! < TRACE) continue;
+          r = Math.max(r, Math.abs(d));
+        }
+      return r;
+    };
+    // Liquids that meet, or whose amount vanishes, merge into liquid 0.
+    const prune = (): boolean => {
+      let changed = false;
+      zs = zs.filter((z, p) => {
+        const i = p + 1;
+        const d = Math.hypot(...face.map((e) => yAll[i]![e]! - yAll[0]![e]!));
+        if (sAll[i]! < this.eps || d < 0.5 * LIQUID_MERGE) {
+          changed = true;
+          return false;
+        }
+        for (let q = 1; q < i; q++)
+          if (Math.hypot(...face.map((e) => yAll[i]![e]! - yAll[q]![e]!)) < 0.5 * LIQUID_MERGE) {
+            for (const e of face) zs[q - 1]![e]! += z[e]!;
+            changed = true;
+            return false;
+          }
+        return true;
+      });
+      return !changed || evalAt();
     };
     const newton = (): boolean => {
       // The LP's grid liquid may leave an element at (or below) zero: shrink the solids first.
       const l0 = act.map((a) => a.l);
+      const z0 = zs.map((z) => Float64Array.from(z));
       let shrink = 1;
       while (!evalAt()) {
         shrink *= shrink === 1 ? 0.999 : 0.5;
         if (shrink < 1e-6) return false;
         act.forEach((a, p) => (a.l = shrink * l0[p]!));
+        zs.forEach((z, p) => {
+          for (let e = 0; e < 4; e++) z[e] = shrink * z0[p]![e]!;
+        });
       }
+      // Dilute elements of liquids 1..k: G_L − mu·y is ≈ kT·y ln y + linear in
+      // such a y_e, minimised at y_e·exp(−(mu_ie − mu_0e)/kT). Newton steps,
+      // bounded to the boundary, would need many iterations to get there.
+      const kT = KB * t;
+      const henry = () => {
+        if (nLiq < 2) return;
+        const r0 = resid();
+        const saved = zs.map((z) => Float64Array.from(z));
+        let moved = false;
+        for (let i = 1; i < nLiq; i++)
+          for (const e of face) {
+            if (yAll[i]![e]! >= 1e-3) continue;
+            const f = Math.exp(Math.max(-40, Math.min(5, -(muAll[i]![e]! - muAll[0]![e]!) / kT)));
+            if (Math.abs(f - 1) < 1e-12) continue;
+            zs[i - 1]![e] = Math.max(zs[i - 1]![e]! * f, 1e-10 * TRACE);
+            moved = true;
+          }
+        if (!moved) return;
+        if (!evalAt() || resid() > r0) {
+          zs.forEach((z, i) => z.set(saved[i]!));
+          evalAt();
+        }
+      };
+      henry();
       let fCur = objective();
-      const g = new Float64Array(3);
-      const h = new Float64Array(9);
-      const dir = new Float64Array(4);
-      for (let it = 0; it < 50 && act.length > 0; it++) {
-        const k = act.length;
-        for (let p = 0; p < k; p++) {
+      for (let it = 0; it < 60; it++) {
+        const ns = act.length;
+        const k = nLiq - 1;
+        const n = ns + k * m;
+        if (n === 0) break;
+        const g = new Float64Array(n);
+        const h = new Float64Array(n * n);
+        const dir = new Float64Array(n);
+        const j0 = jacAll[0]!;
+        const mu0 = muAll[0]!;
+        for (let p = 0; p < ns; p++) {
           const cp = comp(act[p]!.j);
           let v = lv.solidG[act[p]!.j]!;
-          for (const e of face) v -= muL[e]! * cp[e]!;
+          for (const e of face) v -= mu0[e]! * cp[e]!;
           g[p] = v;
-          for (let q = 0; q < k; q++) {
+          for (let q = 0; q < ns; q++) {
             const cq = comp(act[q]!.j);
             let hv = 0;
-            for (const e of face)
-              for (const f of face)
-                hv += 0.5 * cp[e]! * (jac[e * 4 + f]! + jac[f * 4 + e]!) * cq[f]!;
-            h[p * k + q] = hv;
+            for (const e of face) for (const f of face) hv += cp[e]! * j0[e * 4 + f]! * cq[f]!;
+            h[p * n + q] = hv;
           }
+          for (let i = 1; i <= k; i++)
+            for (let b = 0; b < m; b++) {
+              let hv = 0;
+              for (const e of face) hv += cp[e]! * j0[e * 4 + face[b]!]!;
+              const col = ns + (i - 1) * m + b;
+              h[p * n + col] = h[col * n + p] = hv;
+            }
         }
-        solveSpd(h, g, k, dir);
+        for (let i = 1; i <= k; i++)
+          for (let a = 0; a < m; a++) {
+            const row = ns + (i - 1) * m + a;
+            const ea = face[a]!;
+            g[row] = muAll[i]![ea]! - mu0[ea]!;
+            for (let i2 = 1; i2 <= k; i2++)
+              for (let b = 0; b < m; b++) {
+                const eb = face[b]!;
+                h[row * n + ns + (i2 - 1) * m + b] =
+                  j0[ea * 4 + eb]! + (i2 === i ? jacAll[i]![ea * 4 + eb]! : 0);
+              }
+          }
+        // Negligible traces that would shrink further stay put: otherwise the
+        // step bound on them (10% per step) stalls every other coordinate.
+        for (let i = 1; i <= k; i++)
+          for (let a = 0; a < m; a++) {
+            const row = ns + (i - 1) * m + a;
+            if (!(zAll[i]![face[a]!]! < TRACE && g[row]! > 0)) continue;
+            for (let q = 0; q < n; q++) h[row * n + q] = h[q * n + row] = 0;
+            h[row * n + row] = 1;
+            g[row] = 0;
+          }
+        solveSpd(h, g, n, dir);
         let slope = 0;
-        for (let p = 0; p < k; p++) slope += dir[p]! * g[p]!;
+        for (let p = 0; p < n; p++) slope += dir[p]! * g[p]!;
         if (!(slope < 0)) {
           slope = 0;
-          for (let p = 0; p < k; p++) {
+          for (let p = 0; p < n; p++) {
             dir[p] = -g[p]!;
             slope -= g[p]! * g[p]!;
           }
         }
-        if (slope > -1e-17) break;
-        // Step bounds: amounts stay >= 0 (a solid may leave), the liquid stays positive.
+        const r0 = resid();
+        if (r0 < 1e-11 || !(slope < 0)) break;
+        // Step bounds: amounts stay >= 0 (a solid may leave), every liquid keeps
+        // at least 10% of each element it holds.
         let alpha = 1;
         let leaving = -1;
-        for (let p = 0; p < k; p++)
+        for (let p = 0; p < ns; p++)
           if (dir[p]! < 0 && act[p]!.l + alpha * dir[p]! < 0) {
             alpha = -act[p]!.l / dir[p]!;
             leaving = p;
           }
-        for (const e of face) {
-          let dz = 0;
-          for (let p = 0; p < k; p++) dz -= dir[p]! * comp(act[p]!.j)[e]!;
-          if (dz < 0 && z[e]! + alpha * dz < 0.1 * z[e]!) {
-            alpha = (-0.9 * z[e]!) / dz;
+        for (let a = 0; a < m; a++) {
+          const e = face[a]!;
+          let dz0 = 0;
+          for (let p = 0; p < ns; p++) dz0 -= dir[p]! * comp(act[p]!.j)[e]!;
+          for (let i = 1; i <= k; i++) {
+            const dz = dir[ns + (i - 1) * m + a]!;
+            dz0 -= dz;
+            if (dz < 0 && zAll[i]![e]! + alpha * dz < 0.1 * zAll[i]![e]!) {
+              alpha = (-0.9 * zAll[i]![e]!) / dz;
+              leaving = -1;
+            }
+          }
+          if (dz0 < 0 && zAll[0]![e]! + alpha * dz0 < 0.1 * zAll[0]![e]!) {
+            alpha = (-0.9 * zAll[0]![e]!) / dz0;
             leaving = -1;
           }
         }
-        const saved = act.map((a) => a.l);
+        const savedL = act.map((a) => a.l);
+        const savedZ = zs.map((z) => Float64Array.from(z));
+        const apply = (s: number) => {
+          act.forEach((a, p) => (a.l = Math.max(0, savedL[p]! + s * dir[p]!)));
+          zs.forEach((z, i) => {
+            for (let a = 0; a < m; a++)
+              z[face[a]!] = savedZ[i]![face[a]!]! + s * dir[ns + i * m + a]!;
+          });
+        };
         let accepted = false;
         let gain = 0;
         for (let ls = 0; ls < 50; ls++) {
-          act.forEach((a, p) => (a.l = Math.max(0, saved[p]! + alpha * dir[p]!)));
+          apply(alpha);
           if (evalAt()) {
             const fn = objective();
-            if (fn <= fCur + 1e-4 * alpha * slope || (leaving >= 0 && fn < fCur)) {
-              gain = fCur - fn;
+            // A trace element's chemical potential moves F below rounding: then
+            // the step must reduce the KKT residual instead.
+            const tiny = -alpha * slope < 1e-13;
+            if (
+              fn <= fCur + 1e-4 * alpha * slope ||
+              (leaving >= 0 && fn < fCur) ||
+              (tiny && fn <= fCur + 1e-14 && resid() < 0.5 * r0)
+            ) {
+              gain = tiny ? Infinity : fCur - fn;
               fCur = fn;
               accepted = true;
               break;
@@ -863,7 +1071,8 @@ export class ThermalSystem {
           leaving = -1;
         }
         if (!accepted) {
-          act.forEach((a, p) => (a.l = saved[p]!));
+          act.forEach((a, p) => (a.l = savedL[p]!));
+          zs.forEach((z, i) => z.set(savedZ[i]!));
           evalAt();
           break;
         }
@@ -871,27 +1080,34 @@ export class ThermalSystem {
           act = act.filter((_, p) => p !== leaving);
           if (!evalAt()) return false;
         }
-        if (gain < 1e-15) break;
+        if (!prune()) return false;
+        henry();
+        fCur = objective();
+        // Converged, or stalled (no gain and the KKT residual barely moves).
+        const r1 = resid();
+        if (r1 < 1e-11 || (gain < 1e-15 && leaving < 0 && r1 > 0.5 * r0)) break;
       }
       act = act.filter((a) => a.l > this.eps);
-      return evalAt();
+      return evalAt() && prune();
     };
 
-    for (let outer = 0; outer < 4; outer++) {
+    const found = new Float64Array(4);
+    const entered: Float64Array[] = [];
+    for (let outer = 0; outer < 8; outer++) {
       if (!newton()) return { ok: false };
-      const yl = [0, 0, 0, 0];
-      for (const e of face) yl[e] = z[e]! / sz;
-      const gl = liquidGibbs(this.liquid, yl, t);
-      addLiquid(yl, gl);
-      // Certificate: the liquid's tangent plane muL supports every solid on the face ...
+      for (let i = 0; i < nLiq; i++) addLiquid(yAll[i]!, gAll[i]!);
+      const mu0 = muAll[0]!;
+      // Certificate: the liquids share one tangent plane ...
+      if (resid() > 1e-6) return { ok: false };
+      // ... which supports every solid on the face ...
       let worst = -1;
       let worstR = -CERT_TOL;
       let kkt = true;
       this.phases.forEach((p, j) => {
         for (let e = 0; e < 4; e++) if (p.composition[e]! > 0 && !face.includes(e)) return;
         let r = lv.solidG[j]!;
-        for (const e of face) r -= muL[e]! * p.composition[e]!;
-        // Active solids must sit on the liquid's tangent plane (converged Newton).
+        for (const e of face) r -= mu0[e]! * p.composition[e]!;
+        // Active solids must sit on the tangent plane (converged Newton).
         if (act.some((a) => a.j === j)) {
           if (Math.abs(r) > 1e-6) kkt = false;
           return;
@@ -902,32 +1118,44 @@ export class ThermalSystem {
         }
       });
       if (!kkt) return { ok: false };
+      const full = act.length + nLiq >= m;
       if (worst >= 0) {
-        // ... else that solid enters the assemblage (at most face size - 1 solids next to the liquid).
-        if (act.length + 2 > face.length) return { ok: false };
+        // ... else that solid enters (Gibbs phase rule: at most m phases).
+        if (full) return { ok: false };
         act.push({ j: worst, l: 0 });
         continue;
       }
-      // ... and every liquid composition.
+      // ... and every liquid composition; a liquid below it enters (miscibility gap).
       const muFull = new Float64Array(4);
-      for (const e of face) muFull[e] = muL[e]!;
-      if (
-        !this.liquidAbove(
-          lv,
-          muFull,
-          face,
-          face.reduce((acc, e) => acc | (1 << e), 0),
-          yl,
-        )
-      )
-        return { ok: false };
+      for (const e of face) muFull[e] = mu0[e]!;
+      // (Tolerance: the liquids' planes agree to the KKT residual.)
+      const tol = Math.max(CERT_TOL, resid());
+      if (!this.liquidAbove(lv, muFull, face, mask, yAll[0]!, found, tol)) {
+        if (full) return { ok: false };
+        // A liquid already present, or one that entered before and merged
+        // away, cannot enter again (column generation takes over).
+        const near = (y: ArrayLike<number>) =>
+          Math.hypot(...face.map((e) => found[e]! - y[e]!)) < 0.5 * LIQUID_MERGE;
+        for (let i = 0; i < nLiq; i++) if (near(yAll[i]!)) return { ok: false };
+        if (entered.some(near)) return { ok: false };
+        entered.push(Float64Array.from(found));
+        // Take a small amount of the new liquid from liquid 0.
+        let d = Infinity;
+        for (const e of face) if (found[e]! > 0) d = Math.min(d, zAll[0]![e]! / found[e]!);
+        if (!(d > 0) || !Number.isFinite(d)) return { ok: false };
+        const z = new Float64Array(4);
+        for (const e of face) z[e] = 0.1 * d * Math.max(found[e]!, 1e-300);
+        zs.push(z);
+        continue;
+      }
       const out: Entry[] = act.map((a) => ({
         solid: a.j,
         comp: comp(a.j),
         amount: a.l,
         g: lv.solidG[a.j]!,
       }));
-      out.push({ solid: -1, comp: yl, amount: sz, g: gl });
+      for (let i = 0; i < nLiq; i++)
+        out.push({ solid: -1, comp: Array.from(yAll[i]!), amount: sAll[i]!, g: gAll[i]! });
       return { ok: true, entries: out, mu: muFull };
     }
     return { ok: false };
@@ -1082,44 +1310,50 @@ export class ThermalSystem {
 }
 
 /**
- * Solve H d = -g for a small symmetric k×k matrix (row-major, k <= 3),
- * shifting the diagonal until the Cholesky factorisation succeeds.
+ * Solve H d = -g for a small symmetric k×k matrix (row-major), with Jacobi
+ * scaling (trace elements of a liquid make diagonal entries span many orders
+ * of magnitude), shifting the diagonal until the Cholesky factorisation
+ * succeeds.
  */
 function solveSpd(h: Float64Array, g: Float64Array, k: number, out: Float64Array): void {
-  let scale = 1e-12;
-  for (let a = 0; a < k; a++) scale = Math.max(scale, Math.abs(h[a * k + a]!));
-  const l = new Float64Array(9);
-  const z = [0, 0, 0];
+  const d = new Float64Array(k);
+  for (let a = 0; a < k; a++) {
+    const v = Math.abs(h[a * k + a]!);
+    d[a] = v > 1e-300 && Number.isFinite(v) ? Math.sqrt(v) : 1;
+  }
+  const l = new Float64Array(k * k);
+  const z = new Float64Array(k);
   let shift = 0;
   for (let attempt = 0; attempt < 40; attempt++) {
     let ok = true;
     for (let a = 0; a < k && ok; a++) {
       for (let b = 0; b <= a; b++) {
-        let s = h[a * k + b]! + (a === b ? shift : 0);
-        for (let c = 0; c < b; c++) s -= l[a * 3 + c]! * l[b * 3 + c]!;
+        let s = h[a * k + b]! / (d[a]! * d[b]!) + (a === b ? shift : 0);
+        for (let c = 0; c < b; c++) s -= l[a * k + c]! * l[b * k + c]!;
         if (a === b) {
           if (!(s > 0)) {
             ok = false;
             break;
           }
-          l[a * 3 + a] = Math.sqrt(s);
-        } else l[a * 3 + b] = s / l[b * 3 + b]!;
+          l[a * k + a] = Math.sqrt(s);
+        } else l[a * k + b] = s / l[b * k + b]!;
       }
     }
     if (ok) {
       for (let a = 0; a < k; a++) {
-        let s = -g[a]!;
-        for (let c = 0; c < a; c++) s -= l[a * 3 + c]! * z[c]!;
-        z[a] = s / l[a * 3 + a]!;
+        let s = -g[a]! / d[a]!;
+        for (let c = 0; c < a; c++) s -= l[a * k + c]! * z[c]!;
+        z[a] = s / l[a * k + a]!;
       }
       for (let a = k - 1; a >= 0; a--) {
         let s = z[a]!;
-        for (let c = a + 1; c < k; c++) s -= l[c * 3 + a]! * out[c]!;
-        out[a] = s / l[a * 3 + a]!;
+        for (let c = a + 1; c < k; c++) s -= l[c * k + a]! * out[c]!;
+        out[a] = s / l[a * k + a]!;
       }
+      for (let a = 0; a < k; a++) out[a]! /= d[a]!;
       return;
     }
-    shift = shift === 0 ? scale * 1e-8 : shift * 10;
+    shift = shift === 0 ? 1e-8 : shift * 10;
   }
   for (let a = 0; a < k; a++) out[a] = -g[a]!;
 }

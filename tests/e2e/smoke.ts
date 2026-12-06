@@ -105,10 +105,17 @@ try {
 
   // Phase-diagram sections: pseudo-binary T–x, then an isothermal pseudo-ternary.
   const sections = page.locator("#sections-title").locator("xpath=ancestor::section[1]");
-  await sections.getByText(/[\d,]+ equilibria/).waitFor({ timeout: 60_000 });
+  await sections.getByText(/^[\d,]+ equilibria$/).waitFor({ timeout: 90_000 });
   await sections.getByText(/Regions \(\d+\)/).click();
-  const regionRows = await sections.locator("tbody tr").count();
+  const regionRows = await sections.locator("details tbody tr").count();
   if (regionRows < 3) throw new Error(`T–x section: expected several regions, got ${regionRows}`);
+  // Li3PS4–Li4GeS4 in S7 has several invariant reactions (solid-state, LGPS formation, peritectics).
+  const invariantRows = await sections
+    .getByRole("table", { name: "Invariant reactions" })
+    .locator("tbody tr")
+    .count();
+  if (invariantRows < 3)
+    throw new Error(`T–x section: expected invariant reactions, got ${invariantRows}`);
   await sections.getByRole("button", { name: /Pseudo-ternary/ }).click();
   await sections.getByLabel("End member C").fill("GeS2");
   await sections.getByRole("img", { name: /Isothermal section/ }).waitFor({ timeout: 30_000 });
@@ -121,7 +128,7 @@ try {
   await browser.close();
   if (errors.length) throw new Error(`console errors:\n${errors.join("\n")}`);
   console.log(
-    "smoke: OK (base path, workers, benchmark run, ranking table, performance profile, S6 instances, S7 temperature runs, phase sections)",
+    "smoke: OK (base path, workers, benchmark run, ranking table, performance profile, S6 instances, S7 temperature runs, phase sections, invariant reactions)",
   );
 } catch (e) {
   console.error("smoke: FAILED", e);

@@ -5,11 +5,13 @@ import { fmt } from "../app/download";
 import type { Action } from "../app/state";
 import { thermalObjective, type TruthModel } from "../property/objective";
 import {
+  InvariantJob,
   parseEndMember,
   regionAnchors,
   sectionCell,
   SectionJob,
   type EndMember,
+  type InvariantReaction,
   type SectionGrid,
   type SectionSpec,
 } from "../thermodynamics/section";
@@ -37,6 +39,8 @@ interface Geometry {
   cellAt(px: number, py: number): number;
   /** CSS pixel of a grid cell's centre. */
   centre(i: number, j: number): [number, number];
+  /** T–x sections: CSS pixel segment [x0, x1] at y of an invariant line. */
+  invariant?(r: InvariantReaction): { x0: number; x1: number; y: number };
 }
 
 function geometry(grid: SectionGrid, width: number): Geometry {
@@ -60,6 +64,16 @@ function geometry(grid: SectionGrid, width: number): Geometry {
         MARGIN.left + (w * i) / Math.max(1, grid.width - 1),
         MARGIN.top + h * (1 - j / Math.max(1, grid.height - 1)),
       ],
+      invariant(r) {
+        // The line reaches half a column beyond the outermost columns found.
+        const dx = w / Math.max(1, grid.width - 1);
+        const at = (i: number) => MARGIN.left + (w * i) / Math.max(1, grid.width - 1);
+        return {
+          x0: Math.max(MARGIN.left, at(r.i0) - dx / 2),
+          x1: Math.min(MARGIN.left + w, at(r.i1) + dx / 2),
+          y: MARGIN.top + h * (1 - (r.t - spec.tMin) / (spec.tMax - spec.tMin)),
+        };
+      },
     };
   }
   const side = Math.min(width - 80, 560);
@@ -184,6 +198,7 @@ function draw(
   grid: SectionGrid,
   geo: Geometry,
   colorMode: ColorMode,
+  invariants: readonly InvariantReaction[],
 ): void {
   const dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(geo.width * dpr);
@@ -288,6 +303,35 @@ function draw(
       ctx.fillText(text, cx, py);
     }
   }
+
+  // Invariant reactions: dashed horizontal lines, tagged I1, I2, … (table below).
+  // Tags sit just below the right end of the line (above it are the
+  // liquid-bearing regions, whose labels crowd the line).
+  if (geo.invariant) {
+    ctx.font = "600 10px Geist Variable, system-ui, sans-serif";
+    ctx.textBaseline = "top";
+    invariants.forEach((r, k) => {
+      const { x0, x1, y } = geo.invariant!(r);
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x1, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const tag = `I${k + 1} ${Math.round(r.t)} K`;
+      const tw = ctx.measureText(tag).width + 6;
+      const tx = Math.min(x1 - tw, geo.width - MARGIN.right - tw);
+      ctx.fillStyle = bg;
+      ctx.globalAlpha = 0.85;
+      ctx.fillRect(tx, y + 2, tw, 12);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = fg;
+      ctx.textAlign = "left";
+      ctx.fillText(tag, tx + 3, y + 3);
+    });
+  }
 }
 
 function useWidth(ref: React.RefObject<HTMLElement | null>): number {
@@ -325,8 +369,15 @@ export function SectionView({ model, dispatch }: Props) {
   const [binary, setBinary] = useState({ a: "Li3PS4", b: "Li4GeS4", tMin: 300, tMax: 1500 });
   const [ternary, setTernary] = useState({ a: "Li2S", b: "P2S5", c: "GeS2", t: 900 });
   const [grid, setGrid] = useState<SectionGrid | null>(null);
+  // Invariant reactions of the current T–x grid (null while being searched).
+  const [invariants, setInvariants] = useState<InvariantReaction[] | null>(null);
   const [tick, setTick] = useState(0);
-  const [hover, setHover] = useState<{ x: number; y: number; cell: number } | null>(null);
+  const [hover, setHover] = useState<{
+    x: number;
+    y: number;
+    cell: number;
+    invariant: number;
+  } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const width = useWidth(host);
@@ -378,8 +429,16 @@ export function SectionView({ model, dispatch }: Props) {
         (eq) => thermalObjective(model.scenario, system.phases, eq).value,
       );
       setGrid(job.grid);
+      setInvariants(null);
+      let inv: InvariantJob | null = null;
       const loop = (now: number) => {
-        const done = job.step(12);
+        let done = job.step(12);
+        if (done) {
+          // Then the invariant reactions (T–x sections only).
+          inv ??= new InvariantJob(system, job.grid);
+          done = inv.step(12);
+          if (done) setInvariants(inv.invariants.slice().sort((a, b) => a.t - b.t));
+        }
         if (done || now - last > 120) {
           last = now;
           setTick((t) => t + 1);
@@ -398,8 +457,8 @@ export function SectionView({ model, dispatch }: Props) {
   const geo = useMemo(() => (grid ? geometry(grid, width) : null), [grid, width]);
   useEffect(() => {
     if (!grid || !geo || !canvasRef.current) return;
-    draw(canvasRef.current, grid, geo, colorMode);
-  }, [grid, geo, colorMode, tick]);
+    draw(canvasRef.current, grid, geo, colorMode, invariants ?? []);
+  }, [grid, geo, colorMode, tick, invariants]);
 
   if (!system || !model)
     return (
@@ -409,6 +468,9 @@ export function SectionView({ model, dispatch }: Props) {
     );
 
   const done = grid ? grid.computed === grid.total : false;
+  const searching = done && grid?.spec.kind === "binary" && invariants === null;
+  const hoverInvariant =
+    hover && invariants && hover.invariant >= 0 ? invariants[hover.invariant]! : null;
   const hoverInfo =
     hover && grid && hover.cell >= 0 && grid.region[hover.cell]! >= 0
       ? (() => {
@@ -553,7 +615,14 @@ export function SectionView({ model, dispatch }: Props) {
               const x = e.clientX - rect.left;
               const y = e.clientY - rect.top;
               const cell = geo ? geo.cellAt(x, y) : -1;
-              setHover({ x, y, cell });
+              const invariant =
+                geo?.invariant && invariants
+                  ? invariants.findIndex((r) => {
+                      const s = geo.invariant!(r);
+                      return x >= s.x0 && x <= s.x1 && Math.abs(y - s.y) <= 4;
+                    })
+                  : -1;
+              setHover({ x, y, cell, invariant });
             }}
             onMouseLeave={() => setHover(null)}
             onClick={() => {
@@ -567,7 +636,19 @@ export function SectionView({ model, dispatch }: Props) {
             }}
           />
         )}
-        {hover && hoverInfo && (
+        {hover && hoverInvariant && (
+          <div
+            className="pointer-events-none absolute z-10 rounded-md border border-border-strong bg-background px-2 py-1 text-[11px] tabular-nums shadow-sm"
+            style={{ left: Math.min(hover.x + 12, width - 260), top: hover.y + 12, maxWidth: 260 }}
+          >
+            <div className="font-medium text-foreground">
+              I{hover.invariant + 1} · invariant at {hoverInvariant.t.toFixed(1)} K
+            </div>
+            <div className="text-muted">{hoverInvariant.reaction}</div>
+            <div className="text-subtle">on heating (left → right)</div>
+          </div>
+        )}
+        {hover && hoverInfo && !hoverInvariant && (
           <div
             className="pointer-events-none absolute z-10 rounded-md border border-border-strong bg-background px-2 py-1 text-[11px] tabular-nums shadow-sm"
             style={{
@@ -610,6 +691,7 @@ export function SectionView({ model, dispatch }: Props) {
               </span>
             ))}
             <span>lines: phase boundaries</span>
+            {grid?.spec.kind === "binary" && <span>dashed: invariant reactions</span>}
           </>
         ) : (
           Number.isFinite(vLo) && (
@@ -628,11 +710,45 @@ export function SectionView({ model, dispatch }: Props) {
         <span className="ml-auto tabular-nums">
           {grid
             ? done
-              ? `${grid.total.toLocaleString()} equilibria`
+              ? searching
+                ? `${grid.total.toLocaleString()} equilibria · finding invariant reactions…`
+                : `${grid.total.toLocaleString()} equilibria`
               : `computing ${Math.round((100 * grid.computed) / grid.total)}%`
             : "…"}
         </span>
       </div>
+      {grid && invariants && invariants.length > 0 && (
+        <div className="text-[12px]">
+          <table className="w-full tabular-nums" aria-label="Invariant reactions">
+            <caption className="mb-1 text-left text-muted">
+              Invariant reactions (phases react at a fixed temperature; read on heating)
+            </caption>
+            <thead className="text-muted">
+              <tr>
+                <th className="w-8 text-left font-normal">#</th>
+                <th className="w-20 text-right font-normal">T (K)</th>
+                <th className="pl-4 text-left font-normal">Reaction</th>
+                <th className="text-right font-normal">x range</th>
+              </tr>
+            </thead>
+            <tbody>
+              {invariants.map((r, k) => {
+                const n = Math.max(1, grid.width - 1);
+                return (
+                  <tr key={`${r.t}-${r.reaction}`} className="border-t border-border">
+                    <td className="text-muted">I{k + 1}</td>
+                    <td className="text-right">{r.t.toFixed(1)}</td>
+                    <td className="pl-4">{r.reaction}</td>
+                    <td className="text-right text-muted">
+                      {(r.i0 / n).toFixed(2)}–{(r.i1 / n).toFixed(2)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
       {grid && done && (
         <details className="text-[12px]">
           <summary className="cursor-pointer text-muted">

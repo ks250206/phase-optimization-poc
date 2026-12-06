@@ -1,11 +1,11 @@
 # Phase Optimization PoC — Li–P–Ge–S 固体電解質探索 設計書
 
-- Status: implementation-ready proposal / v0.2
+- Status: implemented — P0・P1 と P2 の温度断面（S7/S8・相図断面）まで / v0.3（§12）
 - Mandatory comparison: Simulated Annealing (SA) + Bayesian Optimization (BO); neither may be omitted from the MVP.
 - Repository: ks250206/phase-optimization-poc
 - Target: GitHub Pages (static SPA)
 - Language: TypeScript throughout
-- Scientific scope: synthetic, thermodynamically consistent fixed-T,p quaternary equilibrium + black-box optimizer benchmark
+- Scientific scope: synthetic, thermodynamically consistent quaternary equilibrium (fixed T,p for S0–S6; temperature-dependent solids + liquid for S7/S8 and sections, §4.4) + black-box optimizer benchmark
 
 ## 1. 目的と非目的
 
@@ -13,7 +13,7 @@ Li–P–Ge–S系硫化物固体電解質を題材に、相図に由来する�
 
 最終成果は、3D相図と探索履歴を見ながら、手法の得意不得意を定量的に検証できる再現可能な研究用Webアプリ。最適な手法を一つに決め打ちせず、評価予算、ノイズ、探索景観、制約ごとに結論を分ける。
 
-非目的：実在のLi–P–Ge–Sの相図やイオン伝導率の再現、実験・DFT結果の予言、CALPHADデータベースの代替。化合物名は実在系に着想を得るが、エネルギー、相安定性、物性、合成条件はすべて仮想値と明示する。初版は固定温度・圧力、閉鎖系、化学量論相のみ。温度依存CALPHAD・固溶体・非平衡・電気化学開放系は拡張。
+非目的：実在のLi–P–Ge–Sの相図やイオン伝導率の再現、実験・DFT結果の予言、CALPHADデータベースの代替。化合物名は実在系に着想を得るが、エネルギー、相安定性、物性、合成条件はすべて仮想値と明示する。初版は固定温度・圧力、閉鎖系、化学量論相のみ。その後、温度依存の簡易モデル（固相エントロピー + 液相、§4.4）を S7/S8 と相図断面に追加した。CALPHAD 級の温度依存・固溶体・非平衡・電気化学開放系は今後の拡張。
 
 ## 2. 技術スタックとデプロイ
 
@@ -103,7 +103,7 @@ epsの既定は組成1e-9、エネルギー1e-9 eV/atom、条件数による閾�
 
 相jの安定性指標 E_hull(j)=g_j-G_eq(c_j)>=0。任意組成xのE_hullを語る場合は、仮想的な候補相g_candidate(x)を別途定義して差を取る必要がある。平衡状態のG_eqを再び引いてゼロになる値を最適化目的にしない。初版は安定性表示（既知候補相のE_hull）と物性最適化を分離する。
 
-固定T,pなので真の温度相図ではない。固溶体を追加するときは相ごとの連続G_j(x,T)と共通接平面を扱い、離散サンプル点を別々の物理相として数えない。グリッド近似の収束と相ラベル統合を別途検証する。
+固定T,pなので真の温度相図ではない（温度依存の簡易モデルは §4.4）。固溶体を追加するときは相ごとの連続G_j(x,T)と共通接平面を扱い、離散サンプル点を別々の物理相として数えない。グリッド近似の収束と相ラベル統合を別途検証する。
 
 ### 4.4 温度依存モデル（S7 / S8・相図断面）
 
@@ -112,12 +112,14 @@ S0〜S6 は上記の固定 T（T_REF = 300 K）のまま。S7 / S8 と相図断�
 - 固相: G_j(T) = g_j − (T − T_REF)·s_j。s_j は原子あたりエントロピー（meV/(atom·K)、未指定は 0）。T_REF では §4.3 と同一。
 - 液相（1 相の連続モデル）: G_L(y, T) = Σ y_i·ΔH_i·(1 − T/Tm_i) + kT Σ y_i ln y_i + Σ Ω_ij y_i y_j + Σ W_ijS y_i y_j y_S + B(y) (+ offset)。B はイオン融体の安定化項 −ē·softmin(C, A)（C = y_Li + 5y_P + 4y_Ge, A = 2y_S: 陽イオン電荷と陰イオン電荷の小さい方、幅 δ で平滑化）。勾配・ヘッセ行列は解析式。
 - T_REF での安全性: 固相の凸包より液相が常に上にあるよう、必要なら一定の offset で持ち上げる（`liquidAboveReference`、余裕 10 meV/atom）。これにより固定 T シナリオの断面は T_REF でオラクルと一致する。
-- 平衡: 固相凸包の点位置決め → その支持平面より液相が上にあるかの証明（液相グリッドの局所最小ごとの Newton pricing と x からの Newton）→ 失敗時は固相 + 液相グリッド + x の均一液相を列とする改訂単体法、単一液相の active-set Newton（KKT と接平面証明つき）、列生成（複数液相・不混和も可）。結果は G、相リスト（固相 + 液相組成）、化学ポテンシャル。
+- 平衡: 固相凸包の点位置決め → その支持平面より液相が上にあるかの証明（液相グリッドの局所最小と、粗いグリッドが盆地を隠しうる斜面上の点からの Newton pricing、および x からの Newton）→ 失敗時は固相 + 液相グリッド + x の均一液相を列とする改訂単体法、複数液相の active-set Newton（液相ごとの元素量を変数とし、共通接平面・KKT・接平面証明つき。平面より下の固相・液相は追加して再計算）、列生成。結果は G、相リスト（固相 + 液相組成、不混和なら複数液相）、化学ポテンシャル。
+- 数値上の注意: 液相の微量元素（y ≪ 1）は ln y の項で Newton が遅くなるため、希薄近似（y_e ← y_e·exp(−Δμ_e/kT)）の補正ステップを挟み、1e-30 未満でさらに減る向きの微量元素は固定する（相補性）。ヘッセ行列は対角スケーリングしてから Cholesky 分解する。
 - 目的関数（S7 / S8）: 合成温度での平衡相をそのまま急冷したとみなし、液相はガラス（log σ = clamp(a + b·x_Li)）として §5 と同じ体積分率対数混合・相数ペナルティを適用。
 - 探索変数: 温度は等間隔レベル（S7 / S8 は 400〜1200 K、17 レベル）として組成格子との直積に入る。連続手法は重心座標 + t ∈ [0, 1]、近傍は組成の移動 + 温度 ±1 レベル。旧シナリオの結果とは比較不能（S0〜S6 は不変）。
 - 断面: 擬二元（式単位で (1−x)·A + x·B、縦軸 T）と擬三元（A–B–C 面、等温）を任意の端成分で計算し、平衡相の組合せで領域分けする。擬二元の結合線上に乗らない相（off-join 相）も現れる。
+- 不変反応（擬二元）: p 固定で F = C − P + 1 = 0 の反応は断面上で水平線になる。格子の行間で相の組合せが変わる隣接列の連なりを、全列同じ温度で二分法（同時評価で、温度が揃わない列はすぐ分かれる）にかけ、粗い幅に達したら代表列だけを 0.02 K まで詰める。T* ± 0.1 K で実際に組合せが変わる列の相（固相 + 組成の一致する液相）から質量収支の零空間を求め、1 次元で全相が関与し、ΔG(T) が T* で符号を変える（加熱側で生成側が安定）ものを不変反応として採る。固相だけの反応は式単位の整数係数で表示する。
 
-既知の制約: S の乏しい金属的組成で 3 液相以上が必要になる隅では、列生成の上限に達して数 meV/atom 程度の未収束が残りうる（硫化物領域では乱択検証で違反なし）。
+検証: 四面体全体（S の乏しい金属的組成を含む）・300〜2000 K の乱択 3 万状態（S7 と S8 の 3 インスタンス）で、質量収支と「どの固相・液相（1/40 グリッド）も支持平面より 1e-6 eV/atom 以上下にない」ことを確認済み（2〜3 液相の不混和を含む）。
 
 ## 5. 仮想物性と目的関数
 
@@ -250,7 +252,7 @@ Python/Unkernel: not required. [Unkernel](https://github.com/pithings/unkernel) 
 
 COI: ordinary Web Workers and transferred ArrayBuffers do not require cross-origin isolation. [coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker) is optional when SharedArrayBuffer/Atomics or Wasm threads are actually necessary. GitHub Pages cannot normally set arbitrary response headers, so evaluate service-worker-mediated COOP/COEP, scope to project base, self-host resources, verify window.crossOriginIsolated and feature detection; retain worker/transfer fallback if isolation fails. Handle first-load reload/offline/update behavior carefully. Do not enable COI unnecessarily or assume it guarantees guest CPU multithreading in Unkernel.
 
-## 10. Suggested directory structure
+## 10. Directory structure
 
     phase-optimization-poc/
       DESIGN.md
@@ -261,27 +263,26 @@ COI: ordinary Web Workers and transferred ArrayBuffers do not require cross-orig
       vite.config.ts
       tsconfig.json
       src/
-        app/                       routes, reducer, design tokens
-        domain/                    composition, phase, scenario, result types
-        thermodynamics/            lowerHull, matrix, equilibrium, validation
-        property/                  conductivity proxy, synthetic objectives
-        benchmark/                 grid, reference, protocols, statistics, export
-        optimizers/                interface, random, sobol, local, sa, de, ga, bo...
-        workers/                   scheduler, messages, run, reference
-        visualization/             tetrahedron, mesh, slice, point paths, picking
-        components/                configuration, inspector, charts, tables
-        storage/                   IndexedDB schema and migration
-        data/                      versioned synthetic fixtures
+        app/                       state/reducer, manifest, colors, download
+        domain/                    composition, search domain (grid, temperature axis), rng
+        thermodynamics/            lower hull, matrix, equilibrium, thermal (T + liquid), section
+        property/                  scenarios, synthetic phase generator, objectives
+        benchmark/                 reference, runner, statistics, summary, profile, export
+        optimizers/                interface, random, sobol, greedy, sa, pt, de, ga, cmaes, pso, bo/gp, direct, mcts
+        workers/                   scheduler, messages, benchmark worker, environment
+        visualization/             tetrahedron geometry and scene
+        components/                configuration, inspector, phase view, sections, charts, tables
+        storage/                   IndexedDB
+      scripts/                     scenario validation, headless benchmark, section text output
       tests/
         unit/
         integration/
-        fixtures/
-        e2e/
+        e2e/                       smoke test (built app in Chromium)
       .github/workflows/
         ci.yml
         pages.yml
 
-Illustrative interface (not yet implemented):
+Core interfaces (simplified; see src/optimizers/types.ts and src/domain/searchDomain.ts). With a temperature axis a grid point carries a fifth entry, the temperature level:
 
     type Composition = readonly [number, number, number, number];
     type GridPoint = readonly [number, number, number, number];
@@ -300,7 +301,7 @@ Illustrative interface (not yet implemented):
       repair(point: Composition): GridPoint;
     }
     interface Optimizer {
-      initialize(domain: SearchDomain, initial: readonly Observation[], rng: Rng): void;
+      initialize(domain: SearchDomain, initial: readonly Observation[], rng: Rng, context: OptimizerContext): void;
       ask(): GridPoint;
       tell(observation: Observation): void;
     }
@@ -330,12 +331,14 @@ Domain and optimizers:
 
 ## 12. Release roadmap
 
+Status: P0 ✅, P1 ✅, P2 — temperature slices ✅ (S7/S8, pseudo-binary T–x and isothermal sections, invariant reactions); NSGA-II/III, MAP-Elites and solid solutions open. P3 open.
+
 P0 (MVP): repository scaffold, pure TS phase core, N=100 grid/reference solver, S0/S1/S2/S4, Random/Sobol/Greedy/**SA**/DE/GA/**BO**, single/multi-seed benchmark, 3D tetrahedron/slices, convergence plot, result export, GitHub Pages CI. SAとBOを最優先で実装し、両方の公平な比較が動作することを公開の必須条件とする。P0 done when all acceptance checks pass. 
 P1: S3/S5 noise + interface proxies, CMA-ES/PSO/parallel tempering/MCTS/DIRECT, richer comparative statistics, persistence, performance profiling.
 P2: multiobjective NSGA-II/III, MAP-Elites, composition-dependent solid solution G models, temperature slices; stronger physical validation.
 P3: GFlowNet, WASM if profiling justifies it, optional coi-serviceworker for shared memory, optional Unkernel for Python/Linux numerical tooling.
 
-CI/Pages: on main push and manual dispatch, Node 26 + exact pnpm12 setup, install frozen lockfile, vp check/test/build (or documented equivalent project scripts), configure-pages, upload dist artifact, deploy-pages with pages:write and id-token:write in deploy job only. Build output must be dist/ and base configured. Enable Pages source "GitHub Actions" in repository settings if needed. Expected URL after successful deployment: https://ks250206.github.io/phase-optimization-poc/ . This document commit does not deploy an app; implementation and Pages settings remain to be done.
+CI/Pages: on main push and manual dispatch, Node 26 + exact pnpm12 setup, install frozen lockfile, vp check/test/build (or documented equivalent project scripts), configure-pages, upload dist artifact, deploy-pages with pages:write and id-token:write in deploy job only. Build output must be dist/ and base configured. Enable Pages source "GitHub Actions" in repository settings if needed. Expected URL after successful deployment: https://ks250206.github.io/phase-optimization-poc/ . Deployed by .github/workflows/pages.yml on every push to main.
 
 ## 13. Reference links
 
@@ -350,4 +353,4 @@ CI/Pages: on main push and manual dispatch, Node 26 + exact pnpm12 setup, instal
 
 ## 14. Explicit decisions / limitations
 
-This is a design, not an implemented or numerically validated benchmark. All numeric phase fixtures, synthetic transport parameters, budgets, seed counts and default viewport dimensions are provisional engineering choices. Phase stability and objective difficulty must be tested in implementation. No claim that any algorithm wins is made. Four-element full space and charge-neutral slice are separately evaluated. The maximum on the finite grid, not an unproven continuous optimum, is the reference. The scientific model deliberately prioritizes consistency and reproducibility over real-material accuracy. Python, Unkernel, SharedArrayBuffer and COI are deferred until a measured need arises.
+The design is implemented (status: §12) and its acceptance checks run in CI (unit, integration and e2e smoke tests). All numeric phase fixtures, synthetic transport parameters, budgets, seed counts and default viewport dimensions are provisional engineering choices. Phase stability and objective difficulty are checked by scripts/validate-scenarios.ts and the reference results in README. No claim that any algorithm wins is made. Four-element full space and charge-neutral slice are separately evaluated. The maximum on the finite grid, not an unproven continuous optimum, is the reference. The scientific model deliberately prioritizes consistency and reproducibility over real-material accuracy. Python, Unkernel, SharedArrayBuffer and COI are deferred until a measured need arises.
