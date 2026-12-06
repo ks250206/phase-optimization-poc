@@ -73,12 +73,13 @@ try {
   await page.getByRole("button", { name: "Start" }).click();
   await page.getByText(/done · 6\/6 runs/).waitFor({ timeout: 60_000 });
 
-  const rows = await page
-    .locator("#results-title")
-    .locator("xpath=ancestor::section[1]")
-    .locator("tbody tr")
-    .count();
+  const results = page.locator("#results-title").locator("xpath=ancestor::section[1]");
+  const rows = await results.locator("table").first().locator("tbody tr").count();
   if (rows !== 3) throw new Error(`expected 3 ranking rows, got ${rows}`);
+  // Performance profile: one row per algorithm.
+  await results.getByText("Performance profile").click();
+  const profileRows = await results.locator("table").nth(1).locator("tbody tr").count();
+  if (profileRows !== 3) throw new Error(`expected 3 profile rows, got ${profileRows}`);
   for (const name of ["Simulated annealing", "Bayesian optimization", "Random"]) {
     await page.locator("tbody").getByText(name).first().waitFor();
   }
@@ -88,7 +89,7 @@ try {
     await page.screenshot({ path: process.env.SCREENSHOT, fullPage: true });
   await browser.close();
   if (errors.length) throw new Error(`console errors:\n${errors.join("\n")}`);
-  console.log("smoke: OK (base path, workers, benchmark run, ranking table)");
+  console.log("smoke: OK (base path, workers, benchmark run, ranking table, performance profile)");
 } catch (e) {
   console.error("smoke: FAILED", e);
   exitCode = 1;

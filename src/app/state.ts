@@ -170,7 +170,7 @@ export function buildRunConfigs(c: BenchmarkConfig): RunConfig[] {
 export type Action =
   | { type: "config"; patch: Partial<BenchmarkConfig> }
   | { type: "scenario"; id: ScenarioId }
-  | { type: "param"; optimizerId: OptimizerId; key: string; value: number }
+  | { type: "param"; optimizerId: OptimizerId; key: string; value: number | boolean }
   | { type: "reference-start" }
   | { type: "reference-progress"; progress: number }
   | { type: "reference-ready"; data: ReferencePayload; key: string }

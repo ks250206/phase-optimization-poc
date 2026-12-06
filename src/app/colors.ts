@@ -15,7 +15,10 @@ export const ALGORITHM_STYLE: Readonly<
   de: { color: "#CC79A7", dash: "10 4", marker: "plus" },
   ga: { color: "#D55E00", dash: "1 2", marker: "star" },
   pso: { color: "#F0E442", dash: "3 6", marker: "circle" },
-  cmaes: { color: "#000000", dash: "12 2", marker: "square" },
+  cmaes: { color: "#882255", dash: "12 2", marker: "square" },
+  pt: { color: "#A6611A", dash: "5 2 1 2", marker: "triangle" },
+  direct: { color: "#7570B3", dash: "2 2", marker: "diamond" },
+  mcts: { color: "#66A61E", dash: "9 2 2 2", marker: "cross" },
 };
 
 /** Viridis-like sequential map (perceptually ordered), t in [0, 1]. */

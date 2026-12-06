@@ -68,7 +68,10 @@ export type OptimizerId =
   | "ga"
   | "bo"
   | "pso"
-  | "cmaes";
+  | "cmaes"
+  | "pt"
+  | "direct"
+  | "mcts";
 
 export function num(params: OptimizerParams, key: string, fallback: number): number {
   const v = params[key];

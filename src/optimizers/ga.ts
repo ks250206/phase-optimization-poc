@@ -1,10 +1,13 @@
 import type { GridPoint } from "../domain/composition";
 import type { Rng } from "../domain/rng";
 import type { SearchDomain } from "../domain/searchDomain";
+import { KnownValues } from "./common";
 import {
+  VisitedSet,
   num,
   type Observation,
   type Optimizer,
+  type OptimizerContext,
   type OptimizerFactory,
   type OptimizerParams,
 } from "./types";
@@ -19,6 +22,8 @@ const valueOf = (o: Observation): number => (o.failed || o.value === null ? -Inf
 /**
  * Generational GA: tournament selection, blend (BLX-like) crossover in
  * simplex-weight space + lattice repair, integer move mutation, elitism.
+ * In noise-free runs a child that repeats an already observed composition
+ * takes the remembered value instead of being measured again.
  */
 class GeneticAlgorithm implements Optimizer {
   private domain!: SearchDomain;
@@ -32,6 +37,10 @@ class GeneticAlgorithm implements Optimizer {
   private readonly mutation: number;
   private readonly elite: number;
   private readonly mutationSteps: number;
+  private known!: KnownValues;
+  private visited!: VisitedSet;
+  private reused = 0;
+  private forced = 0;
 
   constructor(params: OptimizerParams) {
     this.tournament = Math.max(2, Math.round(num(params, "tournament", 3)));
@@ -41,9 +50,20 @@ class GeneticAlgorithm implements Optimizer {
     this.mutationSteps = Math.max(1, Math.round(num(params, "mutationSteps", 3)));
   }
 
-  initialize(domain: SearchDomain, initial: readonly Observation[], rng: Rng): void {
+  initialize(
+    domain: SearchDomain,
+    initial: readonly Observation[],
+    rng: Rng,
+    ctx: OptimizerContext,
+  ): void {
     this.domain = domain;
     this.rng = rng;
+    this.known = new KnownValues(domain, !ctx.noisy);
+    this.visited = new VisitedSet(domain);
+    for (const o of initial) {
+      this.known.add(o);
+      this.visited.add(o.point);
+    }
     this.pop = initial.map((o) => ({ point: o.point, value: valueOf(o) }));
     if (this.pop.length === 0) this.pop.push({ point: domain.sample(rng), value: -Infinity });
   }
@@ -85,12 +105,29 @@ class GeneticAlgorithm implements Optimizer {
   }
 
   ask(): GridPoint {
+    for (let k = 0; k < 50 * Math.max(1, this.pop.length); k++) {
+      if (this.queue.length === 0) this.refill();
+      const child = this.queue.shift()!;
+      const known = this.known.get(child);
+      if (known === undefined) return child;
+      this.reused++;
+      this.receive({ point: child, value: known });
+    }
+    // Converged population: inject an unvisited composition as the next child.
+    this.forced++;
     if (this.queue.length === 0) this.refill();
-    return this.queue.shift()!;
+    this.queue.shift();
+    return this.visited.sampleUnvisited(this.rng);
   }
 
   tell(o: Observation): void {
-    this.children.push({ point: o.point, value: valueOf(o) });
+    this.known.add(o);
+    this.visited.add(o.point);
+    this.receive({ point: o.point, value: valueOf(o) });
+  }
+
+  private receive(child: Individual): void {
+    this.children.push(child);
     if (this.queue.length === 0) {
       const sorted = [...this.pop].sort((x, y) => y.value - x.value);
       const keep = Math.min(this.elite, this.pop.length - 1);
@@ -108,7 +145,7 @@ class GeneticAlgorithm implements Optimizer {
   }
 
   diagnostics() {
-    return { generation: this.generation };
+    return { generation: this.generation, reused: this.reused, forced: this.forced };
   }
 }
 
@@ -116,10 +153,10 @@ export const gaFactory: OptimizerFactory = {
   id: "ga",
   label: "Genetic algorithm",
   short: "GA",
-  version: "1.0.0",
+  version: "1.1.0",
   priority: "P0",
   description:
-    "Tournament selection, blend crossover + repair, integer move mutation, elitism (generational).",
+    "Tournament selection, blend crossover + repair, integer move mutation, elitism (generational); known values reused in noise-free runs.",
   defaults: { tournament: 3, crossover: 0.9, mutation: 0.4, elite: 2, mutationSteps: 3 },
   paramSpecs: [
     { key: "tournament", label: "Tournament", kind: "integer", min: 2, max: 8, step: 1 },
