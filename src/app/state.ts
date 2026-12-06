@@ -1,6 +1,7 @@
 import type { RunConfig, RunResult } from "../benchmark/runner";
 import type { Composition, GridPoint } from "../domain/composition";
 import type { DomainKind, ElementBounds } from "../domain/searchDomain";
+import { instanceSeeds } from "../property/objective";
 import { SCENARIOS, type ScenarioId } from "../property/scenarios";
 import { DEFAULT_SELECTION, OPTIMIZERS } from "../optimizers/registry";
 import type { OptimizerId, OptimizerParams } from "../optimizers/types";
@@ -22,6 +23,12 @@ export interface BenchmarkConfig {
   readonly initialCount: number;
   readonly workers: number;
   readonly epsilon: number;
+  /**
+   * Use a different problem instance for every run seed (scenario seed =
+   * the i-th accepted seed from `scenarioSeed`), shared by all algorithms of
+   * that run seed so comparisons stay paired.
+   */
+  readonly instancePerRun: boolean;
 }
 
 export type ReferenceState =
@@ -84,13 +91,15 @@ export function defaultParams(): Partial<Record<OptimizerId, OptimizerParams>> {
 
 export function scenarioDefaults(
   id: ScenarioId,
-): Pick<BenchmarkConfig, "domainKind" | "useBounds" | "bounds" | "resolution"> {
+): Pick<BenchmarkConfig, "domainKind" | "useBounds" | "bounds" | "resolution" | "instancePerRun"> {
   const sc = SCENARIOS[id];
   return {
     domainKind: sc.domain.kind,
     useBounds: !!sc.domain.bounds,
     bounds: sc.domain.bounds ?? DEFAULT_BOUNDS,
     resolution: sc.defaultResolution,
+    // Random phase systems are meant to be averaged over many instances.
+    instancePerRun: !!sc.generator,
   };
 }
 
@@ -106,6 +115,7 @@ export const DEFAULT_CONFIG: BenchmarkConfig = {
   initialCount: 16,
   workers: 3,
   epsilon: 0.1,
+  instancePerRun: false,
 };
 
 export const INITIAL_BENCHMARK: BenchmarkState = {
@@ -149,12 +159,16 @@ export function referenceKeyOf(c: BenchmarkConfig): string {
 export function buildRunConfigs(c: BenchmarkConfig): RunConfig[] {
   const out: RunConfig[] = [];
   const domain = domainSpecOf(c);
+  const instances = c.instancePerRun
+    ? instanceSeeds(SCENARIOS[c.scenarioId], c.scenarioSeed, c.seeds)
+    : null;
   // Interleave algorithms per seed so partial results stay paired.
   for (let s = 0; s < c.seeds; s++) {
+    if (instances && s >= instances.length) break;
     for (const id of c.algorithms) {
       out.push({
         scenarioId: c.scenarioId,
-        scenarioSeed: c.scenarioSeed,
+        scenarioSeed: instances ? instances[s]! : c.scenarioSeed,
         domain,
         optimizerId: id,
         params: c.params[id] ?? {},

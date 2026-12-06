@@ -83,13 +83,26 @@ try {
   for (const name of ["Simulated annealing", "Bayesian optimization", "Random"]) {
     await page.locator("tbody").getByText(name).first().waitFor();
   }
+  // S6: random phase system, one problem instance per run seed.
+  await page.getByLabel("Landscape").selectOption("S6");
+  if (!(await page.getByLabel(/New instance per run seed/).isChecked()))
+    throw new Error("S6 should default to one instance per run seed");
+  await page.getByRole("button", { name: "Start" }).click();
+  // The note only exists for S6 results (the S1 runs above used one instance).
+  await page.getByText(/2 problem instances/).waitFor({ timeout: 60_000 });
+  await page.getByText(/done · 6\/6 runs/).waitFor({ timeout: 60_000 });
+  const s6rows = await results.locator("table").first().locator("tbody tr").count();
+  if (s6rows !== 3) throw new Error(`S6: expected 3 ranking rows, got ${s6rows}`);
+
   const canvas = await page.locator("canvas").count();
   console.log(`canvas elements: ${canvas}`);
   if (process.env.SCREENSHOT)
     await page.screenshot({ path: process.env.SCREENSHOT, fullPage: true });
   await browser.close();
   if (errors.length) throw new Error(`console errors:\n${errors.join("\n")}`);
-  console.log("smoke: OK (base path, workers, benchmark run, ranking table, performance profile)");
+  console.log(
+    "smoke: OK (base path, workers, benchmark run, ranking table, performance profile, S6 instances)",
+  );
 } catch (e) {
   console.error("smoke: FAILED", e);
   exitCode = 1;

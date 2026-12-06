@@ -2,6 +2,7 @@ import { hash32, createRng } from "../domain/rng";
 import type { Composition } from "../domain/composition";
 import { computeLowerHull, locateFacet, type LowerHull } from "../thermodynamics/hull";
 import { buildPhases, type PhaseDef } from "../thermodynamics/phase";
+import { drawRandomPhases } from "./generator";
 import type { ScenarioDef } from "./scenarios";
 
 /**
@@ -47,6 +48,7 @@ export function scenarioVariant(
   def: ScenarioDef,
   scenarioSeed: number,
 ): { ok: true; scenario: ScenarioDef } | { ok: false; reason: string } {
+  if (def.generator === "random-phases") return randomInstance(def, scenarioSeed);
   if (scenarioSeed === 0) return { ok: true, scenario: def };
   const rng = createRng(hash32(0x5ce7a710, scenarioSeed));
   const phases: PhaseDef[] = def.phases.map((p) => {
@@ -73,6 +75,56 @@ export function scenarioVariant(
       return { ok: false, reason: "hull does not cover the simplex" };
   }
   return { ok: true, scenario };
+}
+
+/**
+ * The first `count` accepted instance seeds at or after `start` (rejected
+ * variants are skipped deterministically, never by optimizer performance).
+ */
+export function instanceSeeds(def: ScenarioDef, start: number, count: number): number[] {
+  const out: number[] = [];
+  for (let s = Math.max(0, start); out.length < count && s < start + 20 * count + 100; s++)
+    if (scenarioVariant(def, s).ok) out.push(s);
+  return out;
+}
+
+const GENERATOR_ATTEMPTS = 50;
+
+/**
+ * S6 instance: draw compound sets for (seed, attempt = 0, 1, ...) and keep the
+ * first that passes the structural checks — non-degenerate hull covering the
+ * simplex, at least two stable generated compounds, and at least one stable
+ * compound with log10 sigma >= -4 (so the landscape has a real peak). The
+ * checks never look at optimizer performance.
+ */
+function randomInstance(
+  def: ScenarioDef,
+  seed: number,
+): { ok: true; scenario: ScenarioDef } | { ok: false; reason: string } {
+  let last = "no attempt";
+  for (let attempt = 0; attempt < GENERATOR_ATTEMPTS; attempt++) {
+    const phases = drawRandomPhases(seed, attempt);
+    const hull = computeLowerHull(buildPhases(phases));
+    if (hull.degenerate) {
+      last = "degenerate lower facet";
+      continue;
+    }
+    if (Math.abs(hull.coverage - 1) > 1e-8) {
+      last = "hull does not cover the simplex";
+      continue;
+    }
+    const stable = hull.stable.map((i) => hull.phases[i]!).filter((p) => p.synthetic);
+    if (stable.length < 2) {
+      last = "fewer than two stable generated compounds";
+      continue;
+    }
+    if (!stable.some((p) => p.logSigma >= -4)) {
+      last = "no stable conducting compound";
+      continue;
+    }
+    return { ok: true, scenario: { ...def, phases } };
+  }
+  return { ok: false, reason: `generator: ${last} after ${GENERATOR_ATTEMPTS} attempts` };
 }
 
 function perturbCenter(c: Composition, a: number, b: number, d: number): Composition {

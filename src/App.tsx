@@ -228,6 +228,10 @@ export default function App() {
   }, [state.selection.inspected, model]);
 
   const best = summary[0];
+  const instanceCount = useMemo(
+    () => new Set(b.results.map((r) => r.config.scenarioSeed)).size,
+    [b.results],
+  );
   const viewMismatch = b.config && referenceKeyOf(b.config) !== refKey && b.results.length > 0;
 
   return (
@@ -374,7 +378,15 @@ export default function App() {
                 mode={state.view.chartMode}
                 epsilon={c.epsilon}
                 initialCount={b.config?.initialCount ?? c.initialCount}
+                sharedReference={instanceCount <= 1}
               />
+            )}
+            {instanceCount > 1 && (
+              <p className="mt-1 text-[11px] text-subtle">
+                {instanceCount} problem instances (one per run seed, shared by all algorithms).
+                Regret is measured against each instance&apos;s own exact f*; raw best values are
+                not comparable across instances.
+              </p>
             )}
           </section>
           <ResultsPanel

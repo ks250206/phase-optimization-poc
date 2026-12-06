@@ -6,11 +6,13 @@
 import { formatComposition } from "../src/domain/composition";
 import { createSearchDomain, connectedComponents } from "../src/domain/searchDomain";
 import { basinSummary, computeReference } from "../src/benchmark/reference";
-import { createTruthModel } from "../src/property/objective";
+import { createTruthModel, scenarioVariant } from "../src/property/objective";
 import { SCENARIOS, SCENARIO_IDS } from "../src/property/scenarios";
 
 for (const id of SCENARIO_IDS) {
-  const sc = SCENARIOS[id];
+  const variant = scenarioVariant(SCENARIOS[id], Number(process.env.SCENARIO_SEED ?? 0));
+  if (!variant.ok) throw new Error(`${id}: scenario seed rejected: ${variant.reason}`);
+  const sc = variant.scenario;
   const model = createTruthModel(sc);
   const resolution = Number(process.env.N ?? sc.defaultResolution);
   const domain = createSearchDomain({ ...sc.domain, resolution });

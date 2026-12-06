@@ -49,6 +49,12 @@ export interface RunResult {
   readonly oracleMs: number;
   readonly elapsedMs: number;
   readonly diagnostics: Readonly<Record<string, number>>;
+  /**
+   * Exact lattice optimum of this run's own problem instance (attached by the
+   * benchmark worker). Regret uses it when present, so runs on different
+   * instances (S6 "instance per run") are each measured against their own f*.
+   */
+  readonly fStar?: number;
 }
 
 /** Seeded initial design shared by all optimizers for a given run seed. */

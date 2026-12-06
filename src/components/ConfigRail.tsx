@@ -93,7 +93,14 @@ export function ConfigRail({
           </select>
         </Field>
         <p className="text-[12px] leading-snug text-muted">{sc.description}</p>
-        <Field label="Scenario seed" hint="0 = base fixture; others perturb g and σ (seeded).">
+        <Field
+          label={c.instancePerRun ? "First scenario seed" : "Scenario seed"}
+          hint={
+            sc.generator
+              ? "Each seed generates a different compound set; the diagram shows this seed."
+              : "0 = base fixture; others perturb g and σ (seeded)."
+          }
+        >
           <input
             type="number"
             min={0}
@@ -105,6 +112,22 @@ export function ConfigRail({
             }
           />
         </Field>
+        <label className="flex items-start gap-2 text-[13px]">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={c.instancePerRun}
+            disabled={running}
+            onChange={(e) => set({ instancePerRun: e.target.checked })}
+          />
+          <span>
+            New instance per run seed
+            <span className="block text-[11px] leading-snug text-subtle">
+              Run seed i uses the i-th accepted scenario seed from the value above (same instance
+              for every algorithm). Regret is measured against each instance&apos;s own f*.
+            </span>
+          </span>
+        </label>
       </section>
 
       <section className="flex flex-col gap-3" aria-labelledby="cfg-domain">

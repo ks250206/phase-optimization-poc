@@ -25,11 +25,8 @@ async function processQueue(): Promise<void> {
       continue;
     }
     try {
-      const { domain, model } = getEnvironment(
-        job.config.scenarioId,
-        job.config.scenarioSeed,
-        job.config.domain,
-      );
+      const env = getEnvironment(job.config.scenarioId, job.config.scenarioSeed, job.config.domain);
+      const { domain, model } = env;
       const handle = createRun(job.config, domain, model);
       let lastPost = 0;
       let cancelled = false;
@@ -58,7 +55,7 @@ async function processQueue(): Promise<void> {
         post({ type: "cancelled", jobId: job.jobId, generation: job.generation });
         continue;
       }
-      const result = handle.result();
+      const result = { ...handle.result(), fStar: env.referenceBest() };
       post({ type: "result", jobId: job.jobId, generation: job.generation, result }, [
         result.points.buffer,
         result.observed.buffer,
