@@ -5,14 +5,21 @@ export const NUM_ELEMENTS = 4;
 
 /** Atomic fractions [xLi, xP, xGe, xS], x_i >= 0, sum = 1. */
 export type Composition = readonly [number, number, number, number];
-/** Integer lattice point k with sum(k) = N; x = k / N. */
-export type GridPoint = readonly [number, number, number, number];
+/**
+ * Integer lattice point k with sum(k) = N; x = k / N. Domains with a
+ * temperature axis append the temperature level as a fifth entry.
+ */
+export type GridPoint = readonly [number, number, number, number, number?];
+
+/** Temperature level of a lattice point (0 when the domain has no temperature axis). */
+export const levelOf = (p: GridPoint): number => p[4] ?? 0;
 
 /** Fixed oxidation states used only for the charge-neutral screening section. */
 export const OXIDATION_STATES: Composition = [1, 5, 4, -2];
 
-export function gridToComposition(k: GridPoint, n: number): Composition {
-  return [k[0] / n, k[1] / n, k[2] / n, k[3] / n];
+export function gridToComposition(k: GridPoint | readonly number[], n: number): Composition {
+  // Only the four composition entries are used (a temperature level may follow).
+  return [k[0]! / n, k[1]! / n, k[2]! / n, k[3]! / n];
 }
 
 /**
@@ -67,11 +74,11 @@ export function enumerateSimplexGrid(n: number): Uint16Array {
 }
 
 /** Charge (with fixed oxidation states) of integer counts. */
-export function charge(k: readonly number[]): number {
+export function charge(k: GridPoint | readonly number[]): number {
   return k[0]! * 1 + k[1]! * 5 + k[2]! * 4 - k[3]! * 2;
 }
 
-export function isChargeNeutral(k: readonly number[]): boolean {
+export function isChargeNeutral(k: GridPoint | readonly number[]): boolean {
   return charge(k) === 0;
 }
 

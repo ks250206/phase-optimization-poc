@@ -1,4 +1,4 @@
-import { gridKey, gridToComposition, type GridPoint } from "../domain/composition";
+import { gridKey, gridToComposition, levelOf, type GridPoint } from "../domain/composition";
 import { createRng, hash32 } from "../domain/rng";
 import type { DomainSpec, SearchDomain } from "../domain/searchDomain";
 import type { TruthModel } from "../property/objective";
@@ -26,6 +26,11 @@ export interface RunResult {
   readonly optimizerVersion: string;
   /** Evaluated lattice points, 4 per evaluation. */
   readonly points: Uint16Array;
+  /**
+   * Temperature level of each evaluation (domains with a temperature axis
+   * only); the temperature in K follows from config.domain.temperature.
+   */
+  readonly levels?: Uint16Array;
   /** Optimizer-visible observations (NaN when failed). */
   readonly observed: Float64Array;
   /** Offline truth (never shown to the optimizer). */
@@ -83,10 +88,12 @@ export function observe(
   resolution: number,
   replicate: number,
   truth: number,
+  levels = 1,
 ): { value: number | null; failed: boolean } {
   const noise = model.scenario.noise;
   if (!noise) return { value: truth, failed: false };
-  const key = gridKey(point, resolution);
+  const key =
+    levels > 1 ? gridKey(point, resolution) * levels + levelOf(point) : gridKey(point, resolution);
   const r = createRng(hash32(0x0b5e, scenarioSeed, resolution, key, replicate));
   if (r.next() < noise.failureRate) return { value: null, failed: true };
   return { value: truth + noise.sd * r.normal(), failed: false };
@@ -112,6 +119,8 @@ export function createRun(config: RunConfig, domain: SearchDomain, model: TruthM
   const initialCount = Math.min(config.initialCount, budget, domain.size);
   const n = domain.resolution;
   const points = new Uint16Array(budget * 4);
+  const thermalAxis = domain.temperature !== null;
+  const levels = thermalAxis ? new Uint16Array(budget) : undefined;
   const observed = new Float64Array(budget).fill(NaN);
   const truth = new Float64Array(budget).fill(NaN);
   const flags = new Uint8Array(budget);
@@ -133,11 +142,11 @@ export function createRun(config: RunConfig, domain: SearchDomain, model: TruthM
     if (evals >= budget) throw new Error("Budget exceeded (broker invariant)");
     if (!domain.isValid(p)) throw new Error(`Invalid point reached broker: ${p.join(",")}`);
     const ts = performance.now();
-    const key = gridKey(p, n);
+    const key = domain.indexOf(p);
     let f = truthCache.get(key);
     let dup = false;
     if (f === undefined) {
-      f = model.evaluate(gridToComposition(p, n));
+      f = model.evaluate(gridToComposition(p, n), domain.temperatureOf(p));
       truthCache.set(key, f);
     } else {
       dup = true;
@@ -145,10 +154,11 @@ export function createRun(config: RunConfig, domain: SearchDomain, model: TruthM
     }
     const rep = replicate.get(key) ?? 0;
     replicate.set(key, rep + 1);
-    const obs = observe(model, config.scenarioSeed, p, n, rep, f);
+    const obs = observe(model, config.scenarioSeed, p, n, rep, f, domain.levels);
     oracleMs += performance.now() - ts;
     const i = evals++;
-    points.set(p, 4 * i);
+    for (let e = 0; e < 4; e++) points[4 * i + e] = p[e]!;
+    if (levels) levels[i] = levelOf(p);
     truth[i] = f;
     observed[i] = obs.value ?? NaN;
     flags[i] =
@@ -163,9 +173,8 @@ export function createRun(config: RunConfig, domain: SearchDomain, model: TruthM
 
   const truthOf = (p: GridPoint | null): number => {
     if (!p) return NaN;
-    const key = gridKey(p, n);
-    const c = truthCache.get(key);
-    return c ?? model.evaluate(gridToComposition(p, n));
+    const c = truthCache.get(domain.indexOf(p));
+    return c ?? model.evaluate(gridToComposition(p, n), domain.temperatureOf(p));
   };
 
   const recordRecommendation = (i: number, optimizerRec: GridPoint | null | undefined) => {
@@ -206,7 +215,7 @@ export function createRun(config: RunConfig, domain: SearchDomain, model: TruthM
         if (!domain.isValid(p)) {
           // Defensive: optimizers must return feasible points; repair and count.
           invalid++;
-          p = domain.repair(gridToComposition(p, n));
+          p = domain.repair(gridToComposition(p, n), levelOf(p));
         }
         const o = evaluate(p, false);
         const tt = performance.now();
@@ -226,6 +235,7 @@ export function createRun(config: RunConfig, domain: SearchDomain, model: TruthM
         config,
         optimizerVersion: factory.version,
         points,
+        ...(levels ? { levels } : {}),
         observed,
         truth,
         flags,

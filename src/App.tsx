@@ -22,6 +22,7 @@ import { saveBenchmark } from "./storage/db";
 import { ConfigRail } from "./components/ConfigRail";
 import { PhaseView } from "./components/PhaseView";
 import { Inspector } from "./components/Inspector";
+import { SectionView } from "./components/SectionView";
 import { ConvergenceChart } from "./components/ConvergenceChart";
 import { ResultsPanel } from "./components/ResultsPanel";
 import { APP_COMMIT } from "./app/manifest";
@@ -39,6 +40,7 @@ function init(): AppState {
       scrub: null,
       inspected: [0.4, 0.08, 0.04, 0.48],
       inspectedPoint: null,
+      inspectedTemperature: null,
     },
   };
 }
@@ -257,6 +259,9 @@ export default function App() {
           <a href="#phase-title" className="hover:text-foreground">
             Model
           </a>
+          <a href="#sections-title" className="hover:text-foreground">
+            Sections
+          </a>
           <a href="#convergence-title" className="hover:text-foreground">
             Run
           </a>
@@ -322,11 +327,21 @@ export default function App() {
             facet={facet}
             selectedRun={selectedRun}
           />
+          <section
+            className="flex flex-col gap-2 border-b border-border px-4 py-4"
+            aria-labelledby="sections-title"
+          >
+            <h2 id="sections-title" className="text-[13px] font-medium">
+              Phase-diagram sections
+            </h2>
+            <SectionView model={model} dispatch={dispatch} />
+          </section>
           <div className="lg:hidden">
             <Inspector
               model={model}
               domain={domain}
               inspected={state.selection.inspected}
+              temperature={state.selection.inspectedTemperature}
               dispatch={dispatch}
             />
           </div>
@@ -416,6 +431,7 @@ export default function App() {
             model={model}
             domain={domain}
             inspected={state.selection.inspected}
+            temperature={state.selection.inspectedTemperature}
             dispatch={dispatch}
           />
         </aside>

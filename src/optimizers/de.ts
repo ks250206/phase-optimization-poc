@@ -58,13 +58,8 @@ class DifferentialEvolution implements Optimizer {
     for (const o of initial) {
       this.known.add(o);
       this.visited.add(o.point);
-      this.pop.push({ w: domain.toWeights(this.comp(o.point)), point: o.point, value: valueOf(o) });
+      this.pop.push({ w: domain.encode(o.point), point: o.point, value: valueOf(o) });
     }
-  }
-
-  private comp(p: GridPoint) {
-    const n = this.domain.resolution;
-    return [p[0] / n, p[1] / n, p[2] / n, p[3] / n];
   }
 
   ask(): GridPoint {
@@ -108,8 +103,8 @@ class DifferentialEvolution implements Optimizer {
     const u = x.map((xi, j) =>
       this.rng.next() < this.cr || j === jr ? a[j]! + this.f * (b[j]! - c[j]!) : xi,
     );
-    const point = this.domain.repairWeights(u);
-    this.pending = { w: this.domain.toWeights(this.comp(point)), point };
+    const point = this.domain.decode(u);
+    this.pending = { w: this.domain.encode(point), point };
     return point;
   }
 
@@ -130,7 +125,7 @@ class DifferentialEvolution implements Optimizer {
     const v = valueOf(o);
     if (this.pending && this.pop.length >= 4) this.select(v);
     else if (this.pop.length < 4)
-      this.pop.push({ w: this.domain.toWeights(this.comp(o.point)), point: o.point, value: v });
+      this.pop.push({ w: this.domain.encode(o.point), point: o.point, value: v });
     this.pending = null;
   }
 

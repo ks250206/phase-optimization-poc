@@ -1,6 +1,7 @@
 /**
  * Minimal Gaussian-process regression for BO: isotropic Matérn 5/2 kernel on
- * 3 composition coordinates, standardised targets, Cholesky with adaptive
+ * `dim` feature coordinates (3 composition coordinates, plus a normalised
+ * temperature for thermal domains), standardised targets, Cholesky with adaptive
  * jitter, hyperparameters by grid search on the log marginal likelihood.
  */
 
@@ -65,12 +66,14 @@ export interface GpHyper {
 
 export interface GpModel {
   readonly n: number;
+  /** Feature dimension. */
+  readonly dim: number;
   readonly hyper: GpHyper;
   readonly jitter: number;
   readonly mean: number;
   readonly scale: number;
   readonly logMarginal: number;
-  /** Posterior mean / sd in original units at a 3-vector. */
+  /** Posterior mean / sd in original units at a feature vector. */
   predict(x: ArrayLike<number>, scratch?: Float64Array): { mean: number; sd: number };
   /** Posterior mean only (O(n)); fills `kOut` with k(x, X) for a later sdFromK. */
   predictMean(x: ArrayLike<number>, kOut: Float64Array): number;
@@ -88,29 +91,28 @@ export interface GpModel {
   trainMean(): Float64Array;
   /** Lower Cholesky factor of K + (noise + jitter) I (row-major n×n). */
   readonly chol: Float64Array;
-  /** Training inputs (n × 3). */
+  /** Training inputs (n × dim). */
   readonly xs: Float64Array;
 }
 
-function dist(xs: Float64Array, i: number, x: ArrayLike<number>): number {
-  const a = xs[3 * i]! - x[0]!;
-  const b = xs[3 * i + 1]! - x[1]!;
-  const c = xs[3 * i + 2]! - x[2]!;
-  return Math.sqrt(a * a + b * b + c * c);
+function dist(xs: Float64Array, dim: number, i: number, x: ArrayLike<number>, xo = 0): number {
+  const o = dim * i;
+  let s = 0;
+  for (let d = 0; d < dim; d++) {
+    const v = xs[o + d]! - x[xo + d]!;
+    s += v * v;
+  }
+  return Math.sqrt(s);
 }
 
 /** Fit a GP with fixed hyperparameters. Returns null if Cholesky fails even with max jitter. */
-export function fitGp(xs: Float64Array, ys: Float64Array, hyper: GpHyper): GpModel | null {
+export function fitGp(xs: Float64Array, ys: Float64Array, hyper: GpHyper, dim = 3): GpModel | null {
   const n = ys.length;
   const base = new Float64Array(n * n);
-  const xj = [0, 0, 0];
   for (let i = 0; i < n; i++) {
     base[i * n + i] = 1;
     for (let j = 0; j < i; j++) {
-      xj[0] = xs[3 * j]!;
-      xj[1] = xs[3 * j + 1]!;
-      xj[2] = xs[3 * j + 2]!;
-      const r = dist(xs, i, xj);
+      const r = dist(xs, dim, i, xs, dim * j);
       const k = matern52(r, hyper.lengthscale);
       base[i * n + j] = k;
       base[j * n + i] = k;
@@ -128,7 +130,7 @@ export function fitGp(xs: Float64Array, ys: Float64Array, hyper: GpHyper): GpMod
     jitter *= 10;
   }
   if (!l) return null;
-  return buildModel(xs, ys, hyper, l, jitter);
+  return buildModel(xs, ys, hyper, l, jitter, dim);
 }
 
 /**
@@ -142,19 +144,16 @@ export function extendGp(prev: GpModel, xs: Float64Array, ys: Float64Array): GpM
   const n0 = prev.n;
   const n = ys.length;
   if (n < n0) return null;
-  for (let i = 0; i < 3 * n0; i++) if (xs[i] !== prev.xs[i]) return null;
+  const dim = prev.dim;
+  for (let i = 0; i < dim * n0; i++) if (xs[i] !== prev.xs[i]) return null;
   const { lengthscale, noise } = prev.hyper;
   const l = new Float64Array(n * n);
   for (let i = 0; i < n0; i++) l.set(prev.chol.subarray(i * n0, i * n0 + i + 1), i * n);
-  const x = [0, 0, 0];
   for (let i = n0; i < n; i++) {
-    x[0] = xs[3 * i]!;
-    x[1] = xs[3 * i + 1]!;
-    x[2] = xs[3 * i + 2]!;
     const row = i * n;
     let ss = 0;
     for (let j = 0; j < i; j++) {
-      let v = matern52(dist(xs, j, x), lengthscale);
+      let v = matern52(dist(xs, dim, j, xs, dim * i), lengthscale);
       const rj = j * n;
       for (let k = 0; k < j; k++) v -= l[rj + k]! * l[row + k]!;
       v /= l[rj + j]!;
@@ -165,7 +164,7 @@ export function extendGp(prev: GpModel, xs: Float64Array, ys: Float64Array): GpM
     if (!(d > 1e-12)) return null;
     l[row + i] = Math.sqrt(d);
   }
-  return buildModel(xs, ys, prev.hyper, l, prev.jitter);
+  return buildModel(xs, ys, prev.hyper, l, prev.jitter, dim);
 }
 
 function buildModel(
@@ -174,6 +173,7 @@ function buildModel(
   hyper: GpHyper,
   l: Float64Array,
   jitter: number,
+  dim: number,
 ): GpModel {
   const n = ys.length;
   let mean = 0;
@@ -197,9 +197,9 @@ function buildModel(
   const sub = new Float64Array(16 * 16);
   const subK = new Float64Array(16);
   const subIdx = new Int32Array(16);
-  const xa = [0, 0, 0];
   return {
     n,
+    dim,
     hyper,
     jitter,
     mean,
@@ -211,7 +211,7 @@ function buildModel(
       const ks = scratch && scratch.length >= n ? scratch : new Float64Array(n);
       let mu = 0;
       for (let i = 0; i < n; i++) {
-        const k = matern52(dist(xs, i, x), hyper.lengthscale);
+        const k = matern52(dist(xs, dim, i, x), hyper.lengthscale);
         ks[i] = k;
         mu += k * alpha[i]!;
       }
@@ -231,7 +231,7 @@ function buildModel(
     predictMean(x, ks) {
       let mu = 0;
       for (let i = 0; i < n; i++) {
-        const k = matern52(dist(xs, i, x), hyper.lengthscale);
+        const k = matern52(dist(xs, dim, i, x), hyper.lengthscale);
         ks[i] = k;
         mu += k * alpha[i]!;
       }
@@ -257,12 +257,9 @@ function buildModel(
       // Posterior variance given the subset: 1 - k_s^T (K_s + (noise+jitter) I)^-1 k_s.
       for (let a = 0; a < cnt; a++) {
         const ia = subIdx[a]!;
-        xa[0] = xs[3 * ia]!;
-        xa[1] = xs[3 * ia + 1]!;
-        xa[2] = xs[3 * ia + 2]!;
         sub[a * cnt + a] = diag;
         for (let b = 0; b < a; b++) {
-          const kab = matern52(dist(xs, subIdx[b]!, xa), hyper.lengthscale);
+          const kab = matern52(dist(xs, dim, subIdx[b]!, xs, dim * ia), hyper.lengthscale);
           sub[a * cnt + b] = kab;
           sub[b * cnt + a] = kab;
         }
@@ -298,13 +295,7 @@ function buildModel(
       for (let i = 0; i < n; i++) {
         let mu = 0;
         for (let j = 0; j < n; j++) {
-          const k =
-            i === j
-              ? 1
-              : matern52(
-                  dist(xs, j, [xs[3 * i]!, xs[3 * i + 1]!, xs[3 * i + 2]!]),
-                  hyper.lengthscale,
-                );
+          const k = i === j ? 1 : matern52(dist(xs, dim, j, xs, dim * i), hyper.lengthscale);
           mu += k * alpha[j]!;
         }
         out[i] = mean + scale * mu;
@@ -320,11 +311,12 @@ export function fitGpGrid(
   ys: Float64Array,
   lengthscales: readonly number[],
   noises: readonly number[],
+  dim = 3,
 ): GpModel | null {
   let best: GpModel | null = null;
   for (const lengthscale of lengthscales) {
     for (const noise of noises) {
-      const m = fitGp(xs, ys, { lengthscale, noise });
+      const m = fitGp(xs, ys, { lengthscale, noise }, dim);
       if (m && (!best || m.logMarginal > best.logMarginal)) best = m;
     }
   }

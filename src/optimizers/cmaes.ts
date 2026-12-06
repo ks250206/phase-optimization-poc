@@ -3,6 +3,7 @@ import type { Rng } from "../domain/rng";
 import type { SearchDomain } from "../domain/searchDomain";
 import {
   KnownValues,
+  coordsDim,
   coordsOf,
   pointFromCoords,
   projectCoords,
@@ -92,7 +93,7 @@ class CmaEs implements Optimizer {
       this.known.add(o);
       this.visited.add(o.point);
     }
-    const d = (this.d = domain.dim);
+    const d = (this.d = coordsDim(domain));
     this.lambda = this.lambdaParam >= 2 ? this.lambdaParam : 4 + Math.floor(3 * Math.log(d));
     this.mu = Math.floor(this.lambda / 2);
     const raw = Array.from(
@@ -140,7 +141,7 @@ class CmaEs implements Optimizer {
   }
 
   private rankKey(x: number[], value: number): number {
-    const p = projectCoords(x);
+    const p = projectCoords(this.domain, x);
     let v2 = 0;
     for (let i = 0; i < x.length; i++) v2 += (x[i]! - p[i]!) ** 2;
     return value - this.penalty * Math.sqrt(v2);

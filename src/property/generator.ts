@@ -100,3 +100,20 @@ export function drawRandomPhases(seed: number, attempt: number): PhaseDef[] {
   });
   return phases;
 }
+
+/**
+ * Synthetic entropies for a thermal instance (S8): each generated compound
+ * gets s ~ U(-0.02, 0.07) meV/(atom K), from its own random stream so the
+ * compound draw itself is the same as in S6. Positive s favours a compound at
+ * high temperature, so stability windows differ between compounds.
+ */
+export function drawEntropies(
+  phases: readonly PhaseDef[],
+  seed: number,
+  attempt: number,
+): PhaseDef[] {
+  const rng = createRng(hash32(0x7e3a5011, seed, attempt));
+  return phases.map((p) =>
+    p.synthetic ? { ...p, s: Math.round(uniform(rng, -0.02, 0.07) * 1e4) / 1e4 } : p,
+  );
+}

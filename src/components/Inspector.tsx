@@ -1,8 +1,9 @@
 import { useState, type Dispatch } from "react";
-import { ELEMENTS, charge, type Composition } from "../domain/composition";
+import { ELEMENTS, charge, type Composition, type GridPoint } from "../domain/composition";
 import type { SearchDomain } from "../domain/searchDomain";
 import { objectiveDetails, type TruthModel } from "../property/objective";
 import { solveEquilibrium } from "../thermodynamics/equilibrium";
+import { T_REF } from "../thermodynamics/thermal";
 import { fmt } from "../app/download";
 import type { Action } from "../app/state";
 
@@ -10,10 +11,12 @@ interface Props {
   model: TruthModel | null;
   domain: SearchDomain | null;
   inspected: Composition | null;
+  /** Temperature (K) for thermal scenarios; null = default. */
+  temperature: number | null;
   dispatch: Dispatch<Action>;
 }
 
-export function Inspector({ model, domain, inspected, dispatch }: Props) {
+export function Inspector({ model, domain, inspected, temperature, dispatch }: Props) {
   const n = domain?.resolution ?? 100;
   const [counts, setCounts] = useState<number[]>([40, 8, 4, 48]);
   const [source, setSource] = useState<{ x: Composition | null; n: number }>({ x: null, n });
@@ -36,11 +39,19 @@ export function Inspector({ model, domain, inspected, dispatch }: Props) {
 
   const x = inspected;
   const hull = model?.hull ?? null;
-  const eq = x && hull ? solveEquilibrium(hull, x) : null;
-  const details = x && model ? objectiveDetails(model, x) : null;
+  // Thermal scenarios: the state at the chosen synthesis temperature.
+  const thermal = model?.scenario.thermal && model.thermal ? model.thermal : null;
+  const axis = model?.scenario.thermal?.temperature;
+  const temp = temperature ?? (axis ? Math.round((axis.min + axis.max) / 2) : T_REF);
+  const teq = x && thermal ? thermal.solve(x, temp) : null;
+  const eq = x && hull && !thermal ? solveEquilibrium(hull, x) : null;
+  const details = x && model ? objectiveDetails(model, x, thermal ? temp : undefined) : null;
   const latticeK = x ? x.map((v) => v * n) : null;
   const onLattice = latticeK?.every((v) => Math.abs(v - Math.round(v)) < 1e-9) ?? false;
-  const feasible = onLattice && domain ? domain.isValid(latticeK!.map(Math.round)) : false;
+  const feasible =
+    onLattice && domain
+      ? domain.isValid(domain.withLevel(latticeK!.map(Math.round) as unknown as GridPoint, 0))
+      : false;
 
   return (
     <div className="flex flex-col gap-4 p-4" aria-labelledby="insp-title">
@@ -72,6 +83,25 @@ export function Inspector({ model, domain, inspected, dispatch }: Props) {
             </label>
           ))}
         </div>
+        {thermal && (
+          <label className="flex items-center gap-2 text-[12px]">
+            <span className="label">Temperature (K)</span>
+            <input
+              type="number"
+              className="w-24"
+              min={200}
+              max={2000}
+              step={10}
+              value={temp}
+              aria-label="Inspector temperature in kelvin"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 200 && v <= 2000)
+                  dispatch({ type: "inspect", composition: x, point: null, temperature: v });
+              }}
+            />
+          </label>
+        )}
         <div className="flex items-center justify-between text-[12px] text-muted tabular-nums">
           <span>
             Σ = {sum} {sum !== n && <span className="text-warn">(N = {n}; normalised)</span>}
@@ -84,8 +114,9 @@ export function Inspector({ model, domain, inspected, dispatch }: Props) {
               onClick={() => {
                 if (!domain) return;
                 const p = domain.repair(counts.map((v) => v / Math.max(1, sum)));
-                setCounts([...p]);
-                apply([...p]);
+                const k = [p[0], p[1], p[2], p[3]];
+                setCounts(k);
+                apply(k);
               }}
             >
               Snap to domain
@@ -116,6 +147,41 @@ export function Inspector({ model, domain, inspected, dispatch }: Props) {
             {onLattice && <span className="chip">charge {charge(latticeK!.map(Math.round))}</span>}
           </div>
 
+          {teq && thermal && (
+            <div>
+              <h3 className="label mb-1">Equilibrium at {temp} K (solids + liquid)</h3>
+              <table className="w-full text-[12px] tabular-nums">
+                <thead className="text-muted">
+                  <tr>
+                    <th className="text-left font-normal">Phase</th>
+                    <th className="text-right font-normal">λ atomic</th>
+                    <th className="text-right font-normal">composition</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {teq.phases.map((p) => (
+                    <tr key={p.id} className="border-t border-border">
+                      <td>
+                        {p.kind === "solid"
+                          ? thermal.phases[p.index]!.formula
+                          : `${p.id} (melt → glass)`}
+                      </td>
+                      <td className="text-right">{p.atomic.toFixed(4)}</td>
+                      <td className="text-right text-muted">
+                        {p.kind === "liquid"
+                          ? p.composition.map((v) => v.toFixed(2)).join(" ")
+                          : ""}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="mt-1 text-[11px] text-subtle">
+                The assemblage at the synthesis temperature is quenched: a liquid becomes a glass
+                (log σ from its Li fraction). G = {teq.gibbs.toFixed(5)} eV/atom.
+              </p>
+            </div>
+          )}
           {eq && !eq.ok && <p className="text-[12px] text-danger">{eq.error}</p>}
           {eq && eq.ok && (
             <>

@@ -24,6 +24,7 @@ const sc = SCENARIOS[id];
 const domain = createSearchDomain({
   ...sc.domain,
   resolution: Number(process.env.N ?? sc.defaultResolution),
+  temperature: sc.thermal?.temperature ?? null,
 });
 
 const instanceOf = perRun

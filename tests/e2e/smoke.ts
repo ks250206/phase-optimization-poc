@@ -94,6 +94,26 @@ try {
   const s6rows = await results.locator("table").first().locator("tbody tr").count();
   if (s6rows !== 3) throw new Error(`S6: expected 3 ranking rows, got ${s6rows}`);
 
+  // S7: composition + synthesis temperature; the CSV-visible runs carry levels.
+  await page.getByLabel("Landscape").selectOption("S7");
+  await page
+    .getByText(/f\* = -2\.200/)
+    .first()
+    .waitFor({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByText(/done · 6\/6 runs/).waitFor({ timeout: 90_000 });
+
+  // Phase-diagram sections: pseudo-binary T–x, then an isothermal pseudo-ternary.
+  const sections = page.locator("#sections-title").locator("xpath=ancestor::section[1]");
+  await sections.getByText(/[\d,]+ equilibria/).waitFor({ timeout: 60_000 });
+  await sections.getByText(/Regions \(\d+\)/).click();
+  const regionRows = await sections.locator("tbody tr").count();
+  if (regionRows < 3) throw new Error(`T–x section: expected several regions, got ${regionRows}`);
+  await sections.getByRole("button", { name: /Pseudo-ternary/ }).click();
+  await sections.getByLabel("End member C").fill("GeS2");
+  await sections.getByRole("img", { name: /Isothermal section/ }).waitFor({ timeout: 30_000 });
+  await sections.getByText(/^[\d,]+ equilibria$/).waitFor({ timeout: 60_000 });
+
   const canvas = await page.locator("canvas").count();
   console.log(`canvas elements: ${canvas}`);
   if (process.env.SCREENSHOT)
@@ -101,7 +121,7 @@ try {
   await browser.close();
   if (errors.length) throw new Error(`console errors:\n${errors.join("\n")}`);
   console.log(
-    "smoke: OK (base path, workers, benchmark run, ranking table, performance profile, S6 instances)",
+    "smoke: OK (base path, workers, benchmark run, ranking table, performance profile, S6 instances, S7 temperature runs, phase sections)",
   );
 } catch (e) {
   console.error("smoke: FAILED", e);

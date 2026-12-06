@@ -207,6 +207,13 @@ export function ConfigRail({
           ) : (
             <>
               |D| = {domainSize?.toLocaleString() ?? "…"} feasible points
+              {sc.thermal && (
+                <>
+                  {" "}
+                  (compositions × {sc.thermal.temperature.levels} synthesis temperatures,{" "}
+                  {sc.thermal.temperature.min}–{sc.thermal.temperature.max} K)
+                </>
+              )}
               {ref.status === "ready" && (
                 <>
                   {" "}

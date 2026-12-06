@@ -71,7 +71,7 @@ export function ResultsPanel({
       manifest,
       {
         best: fStar,
-        argmax: (ref?.argmax ?? []).map((i) => [...domain.pointAt(i)]),
+        argmax: (ref?.argmax ?? []).map((i) => domain.pointAt(i).map((v) => v ?? 0)),
         domainSize: domain.size,
       },
       runs,

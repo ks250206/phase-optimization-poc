@@ -19,6 +19,11 @@
   --ok: #1a7f37;
   --focus: #0070f3;
   --plot-grid: #ededed;
+  /* Phase-section fills: neutral solids, one blue hue for melt content. */
+  --phase-solid: #f4f4f4;
+  --phase-mixed: #d9e7f5;
+  --phase-liquid: #a8c8e8;
+  --phase-liquid2: #8fb0d6;
   color-scheme: light;
 }
 
@@ -39,6 +44,10 @@
     --ok: #3fb950;
     --focus: #3291ff;
     --plot-grid: #1f1f1f;
+    --phase-solid: #161616;
+    --phase-mixed: #15283b;
+    --phase-liquid: #1f4568;
+    --phase-liquid2: #2a5785;
     color-scheme: dark;
   }
 }

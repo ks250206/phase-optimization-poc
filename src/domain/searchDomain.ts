@@ -1,6 +1,7 @@
 import {
   enumerateSimplexGrid,
   gridKey,
+  levelOf,
   isChargeNeutral,
   normalize,
   parseFormula,
@@ -18,12 +19,32 @@ export interface ElementBounds {
   readonly max: Composition;
 }
 
+/** Evenly spaced synthesis temperatures (K): min, ..., max in `levels` steps. */
+export interface TemperatureAxis {
+  readonly min: number;
+  readonly max: number;
+  readonly levels: number;
+}
+
 export interface DomainSpec {
   readonly kind: DomainKind;
   readonly resolution: number;
   /** Optional region of interest (element fraction bounds). */
   readonly bounds?: ElementBounds | null;
+  /** Optional temperature search variable (null: fixed reference temperature). */
+  readonly temperature?: TemperatureAxis | null;
 }
+
+/** Temperature (K) of level k on an axis. */
+export function axisTemperature(axis: TemperatureAxis, k: number): number {
+  return axis.levels <= 1 ? axis.min : axis.min + ((axis.max - axis.min) * k) / (axis.levels - 1);
+}
+
+/** A composition move: integer atom transfers summing to zero. */
+export type Move = readonly [number, number, number, number];
+
+/** A lattice point or any candidate integer vector (4 entries, or 5 with a temperature level). */
+export type PointLike = GridPoint | readonly number[];
 
 export const NO_BOUNDS: ElementBounds = { min: [0, 0, 0, 0], max: [1, 1, 1, 1] };
 
@@ -46,28 +67,55 @@ export interface SearchDomain {
   readonly dim: number;
   /** Vertices of the generating simplex in composition space (dim + 1 of them). */
   readonly vertices: readonly Composition[];
-  /** Number of feasible lattice points. */
+  /** Number of feasible lattice points (compositions × temperature levels). */
   readonly size: number;
-  /** Symmetric unit move set (d and -d both present). */
-  readonly moves: readonly GridPoint[];
+  /** Number of feasible compositions. */
+  readonly compositionSize: number;
+  /** Temperature axis, or null when the temperature is fixed. */
+  readonly temperature: TemperatureAxis | null;
+  /** Temperature levels (1 without a temperature axis). */
+  readonly levels: number;
+  /** Symmetric unit composition move set (d and -d both present). */
+  readonly moves: readonly Move[];
+  /**
+   * Length of the continuous encoding used by vector-based optimizers: the
+   * dim + 1 barycentric weights, plus one normalised temperature t in [0, 1]
+   * when the domain has a temperature axis.
+   */
+  readonly vectorSize: number;
   readonly stats: RepairStats;
-  isValid(point: readonly number[]): boolean;
-  indexOf(point: readonly number[]): number;
+  isValid(point: PointLike): boolean;
+  indexOf(point: PointLike): number;
   pointAt(index: number): GridPoint;
   /** Composition (fractions) of the feasible point with the given index. */
   compositionAt(index: number): Composition;
+  /** Synthesis temperature (K) of the point with the given index (NaN without an axis). */
+  temperatureAt(index: number): number;
+  /** Synthesis temperature (K) of a point (NaN without an axis). */
+  temperatureOf(point: GridPoint): number;
+  /** Continuous encoding: barycentric weights (+ normalised temperature). */
+  encode(point: GridPoint): number[];
+  /** Repair a continuous encoding (any real vector of length vectorSize) to a feasible point. */
+  decode(v: readonly number[]): GridPoint;
+  /** The same composition at another temperature level (clamped). */
+  withLevel(point: GridPoint, level: number): GridPoint;
   sample(rng: Rng): GridPoint;
-  /** Repair an arbitrary composition vector to a feasible lattice point. */
-  repair(x: readonly number[]): GridPoint;
+  /**
+   * Repair an arbitrary composition vector to a feasible lattice point (at
+   * temperature level `level`, default 0, when the domain has an axis).
+   */
+  repair(x: readonly number[], level?: number): GridPoint;
   /** Barycentric weights (length dim+1) of a composition w.r.t. the vertices. */
   toWeights(x: readonly number[]): number[];
   fromWeights(w: readonly number[]): Composition;
-  /** Project weights onto the probability simplex, map to composition and repair. */
+  /** Project weights onto the probability simplex, map to composition and repair (level 0). */
   repairWeights(w: readonly number[]): GridPoint;
   /**
-   * Symmetric random neighbour: uniformly chosen move d from `moves`, scaled by
-   * a uniformly chosen step in 1..maxStep. Returns null for an infeasible move
-   * (the caller treats it as a self-loop; nothing is sent to the oracle).
+   * Symmetric random neighbour: a uniformly chosen move among the composition
+   * moves `moves` (and ±1 temperature level when the domain has an axis),
+   * scaled by a uniformly chosen step in 1..maxStep. Returns null for an
+   * infeasible move (the caller treats it as a self-loop; nothing is sent to
+   * the oracle).
    */
   neighbor(point: GridPoint, rng: Rng, maxStep?: number): GridPoint | null;
   /** All distinct feasible neighbours reachable with one unit move. */
@@ -88,15 +136,15 @@ const VERTICES_NEUTRAL: Composition[] = [
 ];
 
 /** 12 single-atom transfers between element pairs. */
-function fullMoves(): GridPoint[] {
-  const out: GridPoint[] = [];
+function fullMoves(): Move[] {
+  const out: Move[] = [];
   for (let i = 0; i < 4; i++) {
     for (let j = 0; j < 4; j++) {
       if (i === j) continue;
       const d = [0, 0, 0, 0];
       d[i] = -1;
       d[j] = 1;
-      out.push(d as unknown as GridPoint);
+      out.push(d as unknown as Move);
     }
   }
   return out;
@@ -106,10 +154,10 @@ function fullMoves(): GridPoint[] {
  * Integer basis of {d in Z^4 : sum d = 0, charge(d) = 0}:
  * d1 = (-2, 0, 1, 1), d2 = (-7, 3, 0, 4). Move set: ±d1, ±d2, ±(d1+d2), ±(d1-d2).
  */
-function neutralMoves(): GridPoint[] {
+function neutralMoves(): Move[] {
   const d1 = [-2, 0, 1, 1];
   const d2 = [-7, 3, 0, 4];
-  const out: GridPoint[] = [];
+  const out: Move[] = [];
   for (const [a, b] of [
     [1, 0],
     [-1, 0],
@@ -120,7 +168,7 @@ function neutralMoves(): GridPoint[] {
     [1, -1],
     [-1, 1],
   ] as const) {
-    out.push([0, 1, 2, 3].map((i) => a * d1[i]! + b * d2[i]!) as unknown as GridPoint);
+    out.push([0, 1, 2, 3].map((i) => a * d1[i]! + b * d2[i]!) as unknown as Move);
   }
   return out;
 }
@@ -226,16 +274,22 @@ export function createSearchDomain(spec: DomainSpec): SearchDomain {
   if (keepPts.length === 0) {
     throw new Error("Feasible set is empty for the selected domain and bounds.");
   }
-  const size = keepPts.length / 4;
+  const csize = keepPts.length / 4;
   const points = new Uint16Array(keepPts);
-  const fractions = new Float64Array(size * 4);
-  for (let i = 0; i < size * 4; i++) fractions[i] = points[i]! / n;
+  const fractions = new Float64Array(csize * 4);
+  for (let i = 0; i < csize * 4; i++) fractions[i] = points[i]! / n;
+
+  const axis = spec.temperature && spec.temperature.levels >= 2 ? spec.temperature : null;
+  if (axis && (!(axis.max > axis.min) || axis.levels > 256 || !Number.isInteger(axis.levels)))
+    throw new Error("Temperature axis needs max > min and 2..256 integer levels.");
+  const levels = axis ? axis.levels : 1;
+  const size = csize * levels;
 
   const m = n + 1;
   const useArray = m * m * m <= 1 << 23;
   const lookupArr = useArray ? new Int32Array(m * m * m).fill(-1) : null;
   const lookupMap = useArray ? null : new Map<number, number>();
-  for (let i = 0; i < size; i++) {
+  for (let i = 0; i < csize; i++) {
     const key = gridKey(
       [points[4 * i]!, points[4 * i + 1]!, points[4 * i + 2]!, points[4 * i + 3]!],
       n,
@@ -246,8 +300,8 @@ export function createSearchDomain(spec: DomainSpec): SearchDomain {
 
   const stats: RepairStats = { projections: 0, roundings: 0, nearestSearches: 0, selfLoops: 0 };
 
-  const indexOf = (k: readonly number[]): number => {
-    if (k.length !== 4) return -1;
+  /** Composition index of the first four entries, or -1. */
+  const compIndexOf = (k: readonly number[]): number => {
     let s = 0;
     for (let e = 0; e < 4; e++) {
       const v = k[e]!;
@@ -255,22 +309,34 @@ export function createSearchDomain(spec: DomainSpec): SearchDomain {
       s += v;
     }
     if (s !== n) return -1;
-    const key = gridKey(k as GridPoint, n);
+    const key = gridKey(k as unknown as GridPoint, n);
     return lookupArr ? lookupArr[key]! : (lookupMap!.get(key) ?? -1);
   };
 
-  const pointAt = (i: number): GridPoint => [
-    points[4 * i]!,
-    points[4 * i + 1]!,
-    points[4 * i + 2]!,
-    points[4 * i + 3]!,
-  ];
+  const indexOf = (k: PointLike): number => {
+    if (k.length !== 4 && k.length !== 5) return -1;
+    const lv = k.length === 5 ? (k[4] ?? -1) : 0;
+    if (axis) {
+      if (k.length !== 5 || !Number.isInteger(lv) || lv < 0 || lv >= levels) return -1;
+    } else if (lv !== 0) return -1;
+    const c = compIndexOf(k as readonly number[]);
+    return c < 0 ? -1 : c * levels + lv;
+  };
 
-  const nearestValid = (x: readonly number[]): GridPoint => {
+  const compPoint = (c: number, lv: number): GridPoint =>
+    axis
+      ? [points[4 * c]!, points[4 * c + 1]!, points[4 * c + 2]!, points[4 * c + 3]!, lv]
+      : [points[4 * c]!, points[4 * c + 1]!, points[4 * c + 2]!, points[4 * c + 3]!];
+
+  const pointAt = (i: number): GridPoint => compPoint(Math.floor(i / levels), i % levels);
+
+  const clampLevel = (lv: number) => (axis ? Math.min(levels - 1, Math.max(0, Math.round(lv))) : 0);
+
+  const nearestValid = (x: readonly number[], lv: number): GridPoint => {
     stats.nearestSearches++;
     let best = -1;
     let bestD = Infinity;
-    for (let i = 0; i < size; i++) {
+    for (let i = 0; i < csize; i++) {
       const d0 = fractions[4 * i]! - x[0]!;
       const d1 = fractions[4 * i + 1]! - x[1]!;
       const d2 = fractions[4 * i + 2]! - x[2]!;
@@ -282,11 +348,12 @@ export function createSearchDomain(spec: DomainSpec): SearchDomain {
         best = i;
       }
     }
-    return pointAt(best);
+    return compPoint(best, lv);
   };
 
-  const repair = (x: readonly number[]): GridPoint => {
-    let v = [...x];
+  const repair = (x: readonly number[], level = 0): GridPoint => {
+    const lv = clampLevel(level);
+    let v = [x[0]!, x[1]!, x[2]!, x[3]!];
     const s = v.reduce((a, b) => a + b, 0);
     const onSimplex = v.every((a) => a >= 0) && Math.abs(s - 1) < 1e-12;
     if (!onSimplex) {
@@ -295,8 +362,9 @@ export function createSearchDomain(spec: DomainSpec): SearchDomain {
     }
     stats.roundings++;
     const k = largestRemainderRound(v, n);
-    if (indexOf(k) >= 0) return k as unknown as GridPoint;
-    return nearestValid(v);
+    const c = compIndexOf(k);
+    if (c >= 0) return compPoint(c, lv);
+    return nearestValid(v, lv);
   };
 
   // Weights <-> composition. V is 4 x m with columns = vertices.
@@ -319,37 +387,70 @@ export function createSearchDomain(spec: DomainSpec): SearchDomain {
     for (let a = 0; a < mv; a++) for (let e = 0; e < 4; e++) x[e]! += w[a]! * vertices[a]![e]!;
     return x as unknown as Composition;
   };
-  const repairWeights = (w: readonly number[]): GridPoint => {
+  const repairWeightsAt = (w: readonly number[], lv: number): GridPoint => {
     const s = w.reduce((a, b) => a + b, 0);
     let ww = [...w];
     if (!(ww.every((a) => a >= 0) && Math.abs(s - 1) < 1e-12)) {
       stats.projections++;
       ww = projectToSimplex(ww);
     }
-    return repair(fromWeights(ww));
+    return repair(fromWeights(ww), lv);
   };
 
+  const levelToUnit = (lv: number) => (levels > 1 ? lv / (levels - 1) : 0);
+  const unitToLevel = (t: number) =>
+    levels > 1
+      ? Math.round(Math.min(1, Math.max(0, Number.isFinite(t) ? t : 0)) * (levels - 1))
+      : 0;
+
+  const encode = (p: GridPoint): number[] => {
+    const w = toWeights([p[0] / n, p[1] / n, p[2] / n, p[3] / n]);
+    if (axis) w.push(levelToUnit(levelOf(p)));
+    return w;
+  };
+  const decode = (v: readonly number[]): GridPoint =>
+    repairWeightsAt(v.slice(0, mv), axis ? unitToLevel(v[mv]!) : 0);
+
+  const temperatureOfLevel = (lv: number) => (axis ? axisTemperature(axis, lv) : NaN);
+
   const neighbor = (point: GridPoint, rng: Rng, maxStep = 1): GridPoint | null => {
-    const d = moves[rng.int(moves.length)]!;
+    const choices = moves.length + (axis ? 2 : 0);
+    const r = rng.int(choices);
     const step = maxStep > 1 ? 1 + rng.int(maxStep) : 1;
+    if (r >= moves.length) {
+      const lv = levelOf(point) + (r === moves.length ? step : -step);
+      if (lv < 0 || lv >= levels) {
+        stats.selfLoops++;
+        return null;
+      }
+      return [point[0], point[1], point[2], point[3], lv];
+    }
+    const d = moves[r]!;
     const k = [
       point[0] + step * d[0],
       point[1] + step * d[1],
       point[2] + step * d[2],
       point[3] + step * d[3],
     ];
-    if (indexOf(k) < 0) {
+    const c = compIndexOf(k);
+    if (c < 0) {
       stats.selfLoops++;
       return null;
     }
-    return k as unknown as GridPoint;
+    return compPoint(c, levelOf(point));
   };
 
   const neighbors = (point: GridPoint): GridPoint[] => {
     const out: GridPoint[] = [];
+    const lv = levelOf(point);
     for (const d of moves) {
       const k = [point[0] + d[0], point[1] + d[1], point[2] + d[2], point[3] + d[3]];
-      if (indexOf(k) >= 0) out.push(k as unknown as GridPoint);
+      if (compIndexOf(k) >= 0)
+        out.push(axis ? [k[0]!, k[1]!, k[2]!, k[3]!, lv] : (k as unknown as GridPoint));
+    }
+    if (axis) {
+      if (lv + 1 < levels) out.push([point[0], point[1], point[2], point[3], lv + 1]);
+      if (lv > 0) out.push([point[0], point[1], point[2], point[3], lv - 1]);
     }
     return out;
   };
@@ -360,22 +461,35 @@ export function createSearchDomain(spec: DomainSpec): SearchDomain {
     dim: mv - 1,
     vertices,
     size,
+    compositionSize: csize,
+    temperature: axis,
+    levels,
     moves,
+    vectorSize: mv + (axis ? 1 : 0),
     stats,
     isValid: (k) => indexOf(k) >= 0,
     indexOf,
     pointAt,
-    compositionAt: (i) => [
-      fractions[4 * i]!,
-      fractions[4 * i + 1]!,
-      fractions[4 * i + 2]!,
-      fractions[4 * i + 3]!,
-    ],
+    compositionAt: (i) => {
+      const c = Math.floor(i / levels);
+      return [
+        fractions[4 * c]!,
+        fractions[4 * c + 1]!,
+        fractions[4 * c + 2]!,
+        fractions[4 * c + 3]!,
+      ];
+    },
+    temperatureAt: (i) => temperatureOfLevel(i % levels),
+    temperatureOf: (p) => temperatureOfLevel(levelOf(p)),
+    encode,
+    decode,
+    withLevel: (p, lv) =>
+      axis ? [p[0], p[1], p[2], p[3], clampLevel(lv)] : [p[0], p[1], p[2], p[3]],
     sample: (rng) => pointAt(rng.int(size)),
     repair,
     toWeights,
     fromWeights,
-    repairWeights,
+    repairWeights: (w) => repairWeightsAt(w, 0),
     neighbor,
     neighbors,
   };

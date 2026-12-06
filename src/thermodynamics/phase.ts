@@ -10,6 +10,12 @@ export interface PhaseDef {
   readonly logSigma: number;
   /** Relative atomic volume (per atom), synthetic. */
   readonly volume: number;
+  /**
+   * Synthetic entropy relative to the elements (meV per atom per K). G(T) =
+   * g - (T - T_REF) s / 1000; 0 when omitted. Only temperature-dependent views
+   * and scenarios use it.
+   */
+  readonly s?: number;
   /** Marks phases invented for a scenario (not inspired by a known compound). */
   readonly synthetic?: boolean;
 }

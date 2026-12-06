@@ -25,6 +25,12 @@ const model = createTruthModel(s1);
 const domain = createSearchDomain({ kind: "full", resolution: 30 });
 const neutral = createSearchDomain({ ...SCENARIOS.S4.domain, resolution: 100 });
 const s4model = createTruthModel(SCENARIOS.S4);
+const thermalDomain = createSearchDomain({
+  ...SCENARIOS.S7.domain,
+  resolution: 60,
+  temperature: { min: 400, max: 1200, levels: 5 },
+});
+const s7model = createTruthModel(SCENARIOS.S7);
 
 const config = (id: RunConfig["optimizerId"], over: Partial<RunConfig> = {}): RunConfig => ({
   scenarioId: "S1",
@@ -68,6 +74,40 @@ describe("all MVP optimizers", () => {
       // best-so-far is monotone
       for (let i = 1; i < 48; i++)
         expect(a.bestTrue[i]!).toBeGreaterThanOrEqual(a.bestTrue[i - 1]!);
+    });
+
+    it(`${f.id}: searches composition and temperature (thermal domain)`, () => {
+      const cfg = {
+        ...config(f.id),
+        scenarioId: "S7" as const,
+        domain: thermalDomain.spec,
+        budget: 32,
+      };
+      const r = runToCompletion(cfg, thermalDomain, s7model);
+      const again = runToCompletion(cfg, thermalDomain, s7model);
+      expect(r.invalidProposals).toBe(0);
+      expect(r.levels).toBeDefined();
+      expect(Array.from(r.levels!)).toEqual(Array.from(again.levels!));
+      const seen = new Set<number>();
+      for (let i = 0; i < 32; i++) {
+        const p = [
+          r.points[4 * i]!,
+          r.points[4 * i + 1]!,
+          r.points[4 * i + 2]!,
+          r.points[4 * i + 3]!,
+          r.levels![i]!,
+        ];
+        expect(thermalDomain.isValid(p)).toBe(true);
+        // The oracle value is the thermal objective at that temperature.
+        expect(r.truth[i]).toBe(
+          s7model.evaluate(
+            thermalDomain.compositionAt(thermalDomain.indexOf(p)),
+            thermalDomain.temperatureAt(thermalDomain.indexOf(p)),
+          ),
+        );
+        seen.add(p[4]!);
+      }
+      expect(seen.size).toBeGreaterThan(1);
     });
 
     it(`${f.id}: works on the charge-neutral bounded domain`, () => {

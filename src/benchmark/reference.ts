@@ -32,7 +32,7 @@ export function computeReference(
   let worst = Infinity;
   const chunk = 8192;
   for (let i = 0; i < domain.size; i++) {
-    const v = model.evaluate(domain.compositionAt(i));
+    const v = model.evaluate(domain.compositionAt(i), domain.temperatureAt(i));
     field[i] = v;
     if (v > best) best = v;
     if (v < worst) worst = v;

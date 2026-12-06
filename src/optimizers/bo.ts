@@ -1,4 +1,4 @@
-import type { GridPoint } from "../domain/composition";
+import { levelOf, type GridPoint } from "../domain/composition";
 import type { Rng } from "../domain/rng";
 import type { SearchDomain } from "../domain/searchDomain";
 import { expectedImprovement, extendGp, fitGp, fitGpGrid, type GpModel } from "./gp";
@@ -17,7 +17,7 @@ const NOISES_DET = [1e-6, 1e-4, 1e-2];
 const NOISES_NOISY = [0.01, 0.05, 0.2, 0.5];
 
 /**
- * Bayesian optimisation: GP (Matérn 5/2) on (x_Li, x_P, x_Ge) + expected
+ * Bayesian optimisation: GP (Matérn 5/2) on (x_Li, x_P, x_Ge[, T]) + expected
  * improvement over a candidate set (all feasible points for small domains,
  * else fresh uniform candidates + local candidates around the best points).
  * For large budgets the GP is trained on a subset (best half + most recent),
@@ -76,9 +76,16 @@ class BayesianOptimization implements Optimizer {
     }
   }
 
-  private feature(p: GridPoint): [number, number, number] {
+  /** Feature dimension: 3 composition coordinates (+ normalised temperature). */
+  private get dim(): number {
+    return this.domain.temperature ? 4 : 3;
+  }
+
+  private feature(p: GridPoint): number[] {
     const n = this.domain.resolution;
-    return [p[0] / n, p[1] / n, p[2] / n];
+    const f = [p[0] / n, p[1] / n, p[2] / n];
+    if (this.domain.temperature) f.push(levelOf(p) / (this.domain.levels - 1));
+    return f;
   }
 
   private trainingSet(): number[] {
@@ -98,13 +105,11 @@ class BayesianOptimization implements Optimizer {
     const idx = this.trainingSet();
     const prevIdx = this.trainIdx;
     this.trainIdx = idx;
-    const xs = new Float64Array(idx.length * 3);
+    const dim = this.dim;
+    const xs = new Float64Array(idx.length * dim);
     const ys = new Float64Array(idx.length);
     idx.forEach((oi, j) => {
-      const f = this.feature(this.obs[oi]!.point);
-      xs[3 * j] = f[0];
-      xs[3 * j + 1] = f[1];
-      xs[3 * j + 2] = f[2];
+      xs.set(this.feature(this.obs[oi]!.point), dim * j);
       ys[j] = this.obs[oi]!.value!;
     });
     const refit = this.sinceRefit >= this.refitEvery || idx.length <= 64 || !this.model;
@@ -117,7 +122,8 @@ class BayesianOptimization implements Optimizer {
         const at = LENGTHSCALES.indexOf(this.model.hyper.lengthscale);
         if (at >= 0) ls = LENGTHSCALES.slice(Math.max(0, at - 1), at + 2);
       }
-      this.model = fitGpGrid(xs, ys, ls, noises) ?? fitGpGrid(xs, ys, LENGTHSCALES, noises);
+      this.model =
+        fitGpGrid(xs, ys, ls, noises, dim) ?? fitGpGrid(xs, ys, LENGTHSCALES, noises, dim);
       this.sinceRefit = 0;
     } else {
       // Same hyperparameters: extend the Cholesky factor when the training set
@@ -127,8 +133,8 @@ class BayesianOptimization implements Optimizer {
       if (extended) this.stats.extensions++;
       this.model =
         extended ??
-        fitGp(xs, ys, this.model!.hyper) ??
-        fitGpGrid(xs, ys, LENGTHSCALES, NOISES_NOISY);
+        fitGp(xs, ys, this.model!.hyper, dim) ??
+        fitGpGrid(xs, ys, LENGTHSCALES, NOISES_NOISY, dim);
     }
     this.sinceRefit++;
     this.stats.fits++;
