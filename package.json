@@ -1,0 +1,40 @@
+{
+  "name": "phase-optimization-poc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Synthetic Li-P-Ge-S quaternary phase equilibrium + black-box optimizer benchmark (SA, BO, ...)",
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "check": "vp check",
+    "test": "vp test",
+    "preview": "vp preview",
+    "smoke": "vpx ./tests/e2e/smoke.ts",
+    "validate:scenarios": "vpx ./scripts/validate-scenarios.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "5.3.0",
+    "@fontsource-variable/geist-mono": "5.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "0.187.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "playwright": "1.63.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "~7.0.2",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=26.14.0 <27"
+  },
+  "packageManager": "pnpm@12.26.0"
+}
