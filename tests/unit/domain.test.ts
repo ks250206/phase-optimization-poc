@@ -97,3 +97,80 @@ describe("search domain", () => {
     expect(nulls).toBeGreaterThan(0);
   });
 });
+
+describe("temperature axis", () => {
+  const axis = { min: 400, max: 1200, levels: 5 };
+  const d = createSearchDomain({ kind: "charge-neutral", resolution: 60, temperature: axis });
+  const plain = createSearchDomain({ kind: "charge-neutral", resolution: 60 });
+
+  it("is the product of the composition lattice and the levels", () => {
+    expect(d.compositionSize).toBe(plain.size);
+    expect(d.size).toBe(plain.size * 5);
+    expect(d.levels).toBe(5);
+    expect(d.vectorSize).toBe(plain.vectorSize + 1);
+    expect(plain.levels).toBe(1);
+    expect(plain.temperature).toBeNull();
+    for (let i = 0; i < d.size; i += 7) {
+      const p = d.pointAt(i);
+      expect(p).toHaveLength(5);
+      expect(d.indexOf(p)).toBe(i);
+      expect(d.temperatureAt(i)).toBe(400 + 200 * p[4]!);
+      expect(d.temperatureOf(p)).toBe(d.temperatureAt(i));
+      expect(d.compositionAt(i)).toEqual(
+        plain.compositionAt(plain.indexOf([p[0], p[1], p[2], p[3]])),
+      );
+    }
+  });
+
+  it("rejects invalid axes and out-of-range levels", () => {
+    expect(() =>
+      createSearchDomain({
+        kind: "full",
+        resolution: 10,
+        temperature: { min: 500, max: 400, levels: 3 },
+      }),
+    ).toThrow();
+    // A single level is no axis at all.
+    expect(
+      createSearchDomain({
+        kind: "full",
+        resolution: 10,
+        temperature: { min: 400, max: 500, levels: 1 },
+      }).temperature,
+    ).toBeNull();
+    const p = d.pointAt(3);
+    expect(d.isValid([p[0], p[1], p[2], p[3], 5])).toBe(false);
+    expect(d.isValid([p[0], p[1], p[2], p[3], -1])).toBe(false);
+    expect(d.withLevel(p, 99)[4]).toBe(4);
+  });
+
+  it("encode/decode round-trips lattice points including the level", () => {
+    for (let i = 0; i < d.size; i += 11) {
+      const p = d.pointAt(i);
+      const v = d.encode(p);
+      expect(v).toHaveLength(d.vectorSize);
+      expect(v[v.length - 1]).toBeCloseTo(p[4]! / 4, 12);
+      expect(d.decode(v)).toEqual(p);
+    }
+  });
+
+  it("neighbours change either the composition or the level by one step", () => {
+    const rng = createRng(5);
+    let levelMoves = 0;
+    for (let t = 0; t < 400; t++) {
+      const p = d.sample(rng);
+      const q = d.neighbor(p, rng);
+      if (!q) continue;
+      expect(d.isValid(q)).toBe(true);
+      const sameComp = p.slice(0, 4).every((v, e) => v === q[e]);
+      if (sameComp) {
+        expect(Math.abs(q[4]! - p[4]!)).toBe(1);
+        levelMoves++;
+      } else expect(q[4]).toBe(p[4]);
+    }
+    expect(levelMoves).toBeGreaterThan(0);
+    const p = d.pointAt(0);
+    for (const q of d.neighbors(p)) expect(d.isValid(q)).toBe(true);
+    expect(d.neighbors(p).some((q) => q[4] !== p[4])).toBe(true);
+  });
+});

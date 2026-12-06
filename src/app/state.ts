@@ -73,6 +73,8 @@ export interface SelectionState {
   readonly scrub: number | null;
   readonly inspected: Composition | null;
   readonly inspectedPoint: GridPoint | null;
+  /** Temperature (K) of the inspected state (thermal scenarios / sections). */
+  readonly inspectedTemperature: number | null;
 }
 
 export interface AppState {
@@ -149,6 +151,8 @@ export function domainSpecOf(c: BenchmarkConfig) {
     kind: c.domainKind,
     resolution: c.resolution,
     bounds: c.useBounds ? c.bounds : null,
+    // Thermal scenarios search the synthesis temperature as well.
+    temperature: SCENARIOS[c.scenarioId].thermal?.temperature ?? null,
   };
 }
 
@@ -211,7 +215,13 @@ export type Action =
   | { type: "view"; patch: Partial<ViewState> }
   | { type: "select-run"; optimizerId: OptimizerId | null; runSeed: number | null }
   | { type: "scrub"; value: number | null }
-  | { type: "inspect"; composition: Composition | null; point: GridPoint | null };
+  | {
+      type: "inspect";
+      composition: Composition | null;
+      point: GridPoint | null;
+      /** Temperature (K); omitted keeps the current one. */
+      temperature?: number | null;
+    };
 
 export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
@@ -344,6 +354,10 @@ export function reducer(state: AppState, action: Action): AppState {
           ...state.selection,
           inspected: action.composition,
           inspectedPoint: action.point,
+          inspectedTemperature:
+            action.temperature === undefined
+              ? state.selection.inspectedTemperature
+              : action.temperature,
         },
       };
   }

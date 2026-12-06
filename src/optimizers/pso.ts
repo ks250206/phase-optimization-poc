@@ -97,7 +97,7 @@ class ParticleSwarm implements Optimizer {
       v = Math.max(-this.vMax, Math.min(this.vMax, v));
       next[j] = p.x[j]! + v;
     }
-    const projected = projectCoords(next);
+    const projected = projectCoords(this.domain, next);
     p.v = projected.map((x, j) => x - p.x[j]!);
     p.x = projected;
   }

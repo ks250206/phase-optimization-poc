@@ -84,12 +84,16 @@ class SobolSearch implements Optimizer {
     this.domain = domain;
     this.rng = rng;
     this.visited = new VisitedSet(domain);
-    this.seq = new SobolSequence(domain.dim, rng.fork(1));
+    // One extra dimension for the normalised temperature when the domain has an axis.
+    this.seq = new SobolSequence(domain.dim + (domain.temperature ? 1 : 0), rng.fork(1));
     for (const o of initial) this.visited.add(o.point);
   }
   ask(): GridPoint {
     for (let attempt = 0; attempt < 64; attempt++) {
-      const p = this.domain.repairWeights(unitToSimplexWeights(this.seq.next()));
+      const u = this.seq.next();
+      const w = unitToSimplexWeights(u.slice(0, this.domain.dim));
+      if (this.domain.temperature) w.push(u[this.domain.dim]!);
+      const p = this.domain.decode(w);
       if (!this.visited.has(p) || this.visited.full) return p;
       this.resamples++;
     }

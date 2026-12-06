@@ -6,6 +6,7 @@ import {
   type RunResult,
 } from "./runner";
 import type { AlgorithmSummary } from "./summary";
+import { axisTemperature } from "../domain/searchDomain";
 
 export const EXPORT_SCHEMA = "phase-optimization-poc/benchmark";
 export const EXPORT_SCHEMA_VERSION = 1;
@@ -15,6 +16,8 @@ export interface SerializedRun {
   readonly config: RunConfig;
   readonly optimizerVersion: string;
   readonly points: number[];
+  /** Temperature level per evaluation (temperature-axis domains only). */
+  readonly levels?: number[];
   readonly observed: (number | null)[];
   readonly truth: number[];
   readonly flags: number[];
@@ -41,6 +44,7 @@ export function serializeRun(r: RunResult): SerializedRun {
     config: r.config,
     optimizerVersion: r.optimizerVersion,
     points: Array.from(r.points),
+    ...(r.levels ? { levels: Array.from(r.levels) } : {}),
     observed: nanToNull(r.observed),
     truth: Array.from(r.truth),
     flags: Array.from(r.flags),
@@ -59,10 +63,11 @@ export function serializeRun(r: RunResult): SerializedRun {
   };
 }
 
-export function deserializeRun(s: SerializedRun): RunResult {
+export function deserializeRun({ levels, ...s }: SerializedRun): RunResult {
   return {
     ...s,
     points: Uint16Array.from(s.points),
+    ...(levels ? { levels: Uint16Array.from(levels) } : {}),
     observed: nullToNan(s.observed),
     truth: Float64Array.from(s.truth),
     flags: Uint8Array.from(s.flags),
@@ -138,6 +143,7 @@ export function runsToCsv(runs: readonly RunResult[], fStar: number): string {
       "x_P",
       "x_Ge",
       "x_S",
+      "temperature_K",
       "observed",
       "failed",
       "duplicate",
@@ -149,6 +155,7 @@ export function runsToCsv(runs: readonly RunResult[], fStar: number): string {
   ];
   for (const r of runs) {
     const n = r.config.domain.resolution;
+    const axis = r.config.domain.temperature;
     for (let i = 0; i < r.truth.length; i++) {
       const k = [
         r.points[4 * i]!,
@@ -165,6 +172,7 @@ export function runsToCsv(runs: readonly RunResult[], fStar: number): string {
           i + 1,
           ...k,
           ...k.map((v) => (v / n).toFixed(6)),
+          axis && r.levels ? axisTemperature(axis, r.levels[i]!) : "",
           r.observed[i],
           f & FLAG_FAILED ? 1 : 0,
           f & FLAG_DUPLICATE ? 1 : 0,

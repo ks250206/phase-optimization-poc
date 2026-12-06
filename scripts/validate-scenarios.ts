@@ -15,7 +15,11 @@ for (const id of SCENARIO_IDS) {
   const sc = variant.scenario;
   const model = createTruthModel(sc);
   const resolution = Number(process.env.N ?? sc.defaultResolution);
-  const domain = createSearchDomain({ ...sc.domain, resolution });
+  const domain = createSearchDomain({
+    ...sc.domain,
+    resolution,
+    temperature: sc.thermal?.temperature ?? null,
+  });
   const ref = computeReference(domain, model);
   console.log(
     `\n== ${sc.name}  (domain ${sc.domain.kind}, N=${resolution}, |D|=${domain.size}, components=${connectedComponents(domain)})`,

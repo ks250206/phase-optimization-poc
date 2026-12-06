@@ -77,20 +77,15 @@ class GeneticAlgorithm implements Optimizer {
     return best!;
   }
 
-  private comp(p: GridPoint) {
-    const n = this.domain.resolution;
-    return [p[0] / n, p[1] / n, p[2] / n, p[3] / n];
-  }
-
   private makeChild(): GridPoint {
     const a = this.select();
     let point = a.point;
     if (this.rng.next() < this.crossover) {
       const b = this.select();
-      const wa = this.domain.toWeights(this.comp(a.point));
-      const wb = this.domain.toWeights(this.comp(b.point));
+      const wa = this.domain.encode(a.point);
+      const wb = this.domain.encode(b.point);
       const alpha = -0.25 + 1.5 * this.rng.next();
-      point = this.domain.repairWeights(wa.map((x, j) => alpha * x + (1 - alpha) * wb[j]!));
+      point = this.domain.decode(wa.map((x, j) => alpha * x + (1 - alpha) * wb[j]!));
     }
     if (this.rng.next() < this.mutation) {
       const steps = 1 + this.rng.int(this.mutationSteps);

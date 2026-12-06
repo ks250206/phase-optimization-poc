@@ -37,11 +37,19 @@ export function compositionOf(domain: SearchDomain, p: GridPoint): number[] {
 
 /**
  * Independent coordinates of a lattice point: the first `dim` barycentric
- * weights w.r.t. the domain simplex (the last weight is 1 - sum).
+ * weights w.r.t. the domain simplex (the last weight is 1 - sum), followed by
+ * the normalised temperature t in [0, 1] when the domain has a temperature axis.
  */
 export function coordsOf(domain: SearchDomain, p: GridPoint): number[] {
-  return domain.toWeights(compositionOf(domain, p)).slice(0, domain.dim);
+  const v = domain.encode(p);
+  const z = v.slice(0, domain.dim);
+  if (domain.temperature) z.push(v[domain.dim + 1]!);
+  return z;
 }
+
+/** Number of independent coordinates (simplex dim, + 1 with a temperature axis). */
+export const coordsDim = (domain: SearchDomain): number =>
+  domain.dim + (domain.temperature ? 1 : 0);
 
 export function weightsFromCoords(z: readonly number[]): number[] {
   let s = 0;
@@ -49,14 +57,23 @@ export function weightsFromCoords(z: readonly number[]): number[] {
   return [...z, 1 - s];
 }
 
-/** Euclidean projection of independent coordinates onto the domain simplex. */
-export function projectCoords(z: readonly number[]): number[] {
-  return projectToSimplex(weightsFromCoords(z)).slice(0, z.length);
+/**
+ * Euclidean projection of independent coordinates onto the search box: the
+ * simplex part onto the domain simplex, the temperature part onto [0, 1].
+ */
+export function projectCoords(domain: SearchDomain, z: readonly number[]): number[] {
+  const d = domain.dim;
+  const out = projectToSimplex(weightsFromCoords(z.slice(0, d))).slice(0, d);
+  if (domain.temperature) out.push(Math.min(1, Math.max(0, z[d]!)));
+  return out;
 }
 
 /** Repair independent coordinates to a feasible lattice point. */
 export function pointFromCoords(domain: SearchDomain, z: readonly number[]): GridPoint {
-  return domain.repairWeights(weightsFromCoords(z));
+  const d = domain.dim;
+  const v = weightsFromCoords(z.slice(0, d));
+  if (domain.temperature) v.push(z[d]!);
+  return domain.decode(v);
 }
 
 /** Symmetric eigendecomposition (cyclic Jacobi) of a small d×d row-major matrix. */

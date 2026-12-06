@@ -1,8 +1,20 @@
 import type { Composition } from "../domain/composition";
-import type { DomainSpec } from "../domain/searchDomain";
+import type { DomainSpec, TemperatureAxis } from "../domain/searchDomain";
 import { BASE_PHASES, type PhaseDef } from "../thermodynamics/phase";
+import { DEFAULT_LIQUID, type LiquidModel } from "../thermodynamics/thermal";
 
-export type ScenarioId = "S0" | "S1" | "S2" | "S3" | "S4" | "S5" | "S6";
+export type ScenarioId = "S0" | "S1" | "S2" | "S3" | "S4" | "S5" | "S6" | "S7" | "S8";
+
+/**
+ * Temperature as a search variable: the experiment is a synthesis at
+ * temperature T followed by a quench, so the assemblage stable at T (solids,
+ * and liquid that becomes glass) sets the conductivity proxy.
+ */
+export interface ThermalScenario {
+  readonly liquid: LiquidModel;
+  /** Default synthesis-temperature axis of the search domain. */
+  readonly temperature: TemperatureAxis;
+}
 
 export interface InterfaceBonus {
   readonly a: string;
@@ -49,6 +61,8 @@ export interface ScenarioDef {
    * before an instance is built.
    */
   readonly generator?: "random-phases";
+  /** Present for temperature-dependent scenarios (S7, S8). */
+  readonly thermal?: ThermalScenario;
 }
 
 const S2_PHASES: PhaseDef[] = [
@@ -67,6 +81,28 @@ const S4_PHASES: PhaseDef[] = [
   ...BASE_PHASES.map((p) => (p.id === "lgps" ? { ...p, g: -0.958, volume: 0.6 } : p)),
   { id: "x-lpgs", formula: "Li5PGe3S11", g: -0.94, logSigma: -2.45, volume: 2.5, synthetic: true },
 ];
+
+// S7: an entropy-stabilised LGPS-type phase. At the reference temperature it
+// lies 14 meV/atom above the Li3PS4–Li4GeS4 tie line; its larger synthetic
+// entropy makes it stable from about 650 K until the liquid takes over, so
+// the optimum needs both the right composition and the right synthesis
+// temperature. Li7PS6 decomposes into Li2S + Li3PS4 below about 550 K.
+const S7_PHASES: PhaseDef[] = BASE_PHASES.map((p) => {
+  switch (p.id) {
+    case "lgps":
+      return { ...p, g: -0.8785, s: 0.05 };
+    case "li7ps6":
+      return { ...p, g: -0.905, s: 0.04 };
+    case "li4p2s7":
+      return { ...p, s: 0.02 };
+    case "li2ges3":
+      return { ...p, s: 0.015 };
+    default:
+      return p;
+  }
+});
+
+const THERMAL_AXIS: TemperatureAxis = { min: 400, max: 1200, levels: 17 };
 
 export const SCENARIOS: Readonly<Record<ScenarioId, ScenarioDef>> = {
   S0: {
@@ -186,6 +222,43 @@ export const SCENARIOS: Readonly<Record<ScenarioId, ScenarioDef>> = {
     defaultResolution: 100,
     phaseDerived: true,
     generator: "random-phases",
+  },
+  S7: {
+    id: "S7",
+    name: "S7 · Synthesis temperature",
+    description:
+      "Temperature is a search variable (400–1200 K). An entropy-stabilised LGPS-type phase is stable only inside a temperature window; above it the melt quenches to a modest glass. Charge-neutral section × 17 temperature levels.",
+    kind: "phase",
+    phases: S7_PHASES,
+    beta: 0.5,
+    interfaces: [],
+    smooth: null,
+    noise: null,
+    domain: { kind: "charge-neutral", bounds: null },
+    logSigmaFloor: -12,
+    defaultResolution: 200,
+    phaseDerived: true,
+    thermal: { liquid: DEFAULT_LIQUID, temperature: THERMAL_AXIS },
+  },
+  S8: {
+    id: "S8",
+    name: "S8 · Random thermal system",
+    description:
+      "S6-style random compound sets with random synthetic entropies, a liquid and temperature as a search variable: every instance has its own stability windows and liquidus.",
+    kind: "phase",
+    phases: BASE_PHASES.filter((p) =>
+      ["Li", "P", "Ge", "S", "li2s", "p2s5", "ges2"].includes(p.id),
+    ),
+    beta: 0.5,
+    interfaces: [],
+    smooth: null,
+    noise: null,
+    domain: { kind: "charge-neutral", bounds: null },
+    logSigmaFloor: -12,
+    defaultResolution: 200,
+    phaseDerived: true,
+    generator: "random-phases",
+    thermal: { liquid: DEFAULT_LIQUID, temperature: THERMAL_AXIS },
   },
 };
 

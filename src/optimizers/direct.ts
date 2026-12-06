@@ -13,10 +13,15 @@ import {
 } from "./types";
 
 interface Simplex {
-  /** Vertex barycentric weights (dim+1 vertices × dim+1 weights). */
+  /**
+   * Vertices as domain vectors (barycentric weights, plus t ∈ [0, 1] for a
+   * temperature axis).
+   */
   vertices: number[][];
-  /** Longest edge in composition space. */
+  /** Longest edge (composition fractions, plus t). */
   size: number;
+  /** Whether some edge is still longer than the lattice spacing. */
+  divisible: boolean;
   /** Observed value at the repaired centroid (NaN until evaluated). */
   value: number;
 }
@@ -114,27 +119,48 @@ class SimplicialDirect implements Optimizer {
       this.visited.add(o.point);
     }
     const m = domain.dim + 1;
-    const root = Array.from({ length: m }, (_, i) =>
-      Array.from({ length: m }, (_, j) => (i === j ? 1 : 0)),
-    );
-    this.enqueue(root);
+    const unit = (i: number) => Array.from({ length: m }, (_, j) => (i === j ? 1 : 0));
+    if (!domain.temperature) {
+      this.enqueue(Array.from({ length: m }, (_, i) => unit(i)));
+    } else {
+      // Staircase triangulation of the prism simplex × [0, 1] into m
+      // simplices: S_k = conv{(e_0,0) … (e_k,0), (e_k,1) … (e_{m-1},1)}.
+      for (let k = 0; k < m; k++) {
+        const vs: number[][] = [];
+        for (let i = 0; i <= k; i++) vs.push([...unit(i), 0]);
+        for (let i = k; i < m; i++) vs.push([...unit(i), 1]);
+        this.enqueue(vs);
+      }
+    }
   }
 
-  private composition(w: readonly number[]): number[] {
-    return this.domain.fromWeights(w) as unknown as number[];
+  /** Edge length and whether the lattice still resolves the edge. */
+  private edge(
+    a: readonly number[],
+    b: readonly number[],
+  ): { length: number; resolvable: boolean } {
+    const d = this.domain;
+    const m = d.dim + 1;
+    const xa = d.fromWeights(a.slice(0, m));
+    const xb = d.fromWeights(b.slice(0, m));
+    let dc = 0;
+    for (let e = 0; e < 4; e++) dc += (xa[e]! - xb[e]!) ** 2;
+    dc = Math.sqrt(dc);
+    const dt = d.temperature ? Math.abs(a[m]! - b[m]!) : 0;
+    const resolvable = dc * d.resolution >= 1 || (d.levels > 1 && dt * (d.levels - 1) >= 1);
+    return { length: Math.hypot(dc, dt), resolvable };
   }
 
   private enqueue(vertices: number[][]): void {
     let size = 0;
+    let divisible = false;
     for (let a = 0; a < vertices.length; a++)
       for (let b = a + 1; b < vertices.length; b++) {
-        const xa = this.composition(vertices[a]!);
-        const xb = this.composition(vertices[b]!);
-        let s = 0;
-        for (let e = 0; e < 4; e++) s += (xa[e]! - xb[e]!) ** 2;
-        size = Math.max(size, Math.sqrt(s));
+        const e = this.edge(vertices[a]!, vertices[b]!);
+        size = Math.max(size, e.length);
+        divisible ||= e.resolvable;
       }
-    const s: Simplex = { vertices, size, value: Number.NaN };
+    const s: Simplex = { vertices, size, divisible, value: Number.NaN };
     this.all.push(s);
     this.queue.push(s);
     this.stats.simplices++;
@@ -147,7 +173,7 @@ class SimplicialDirect implements Optimizer {
       for (const v of s.vertices) t += v[j]!;
       return t / m;
     });
-    return this.domain.repairWeights(w);
+    return this.domain.decode(w);
   }
 
   private divide(s: Simplex): void {
@@ -157,12 +183,9 @@ class SimplicialDirect implements Optimizer {
     let longest = -1;
     for (let a = 0; a < vs.length; a++)
       for (let b = a + 1; b < vs.length; b++) {
-        const xa = this.composition(vs[a]!);
-        const xb = this.composition(vs[b]!);
-        let d = 0;
-        for (let e = 0; e < 4; e++) d += (xa[e]! - xb[e]!) ** 2;
-        if (d > longest) {
-          longest = d;
+        const e = this.edge(vs[a]!, vs[b]!);
+        if (e.resolvable && e.length > longest) {
+          longest = e.length;
           ia = a;
           ib = b;
         }
@@ -175,8 +198,7 @@ class SimplicialDirect implements Optimizer {
   }
 
   private iterate(): boolean {
-    const minSize = 1 / this.domain.resolution;
-    const divisible = this.all.filter((s) => s.size >= minSize && !Number.isNaN(s.value));
+    const divisible = this.all.filter((s) => s.divisible && !Number.isNaN(s.value));
     if (divisible.length === 0) return false;
     const chosen = potentiallyOptimal(divisible, this.eps).map((i) => divisible[i]!);
     if (chosen.length === 0) return false;

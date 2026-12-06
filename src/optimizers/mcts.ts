@@ -1,4 +1,4 @@
-import type { GridPoint } from "../domain/composition";
+import { levelOf, type GridPoint } from "../domain/composition";
 import type { Rng } from "../domain/rng";
 import type { SearchDomain } from "../domain/searchDomain";
 import { valueOf } from "./common";
@@ -24,51 +24,54 @@ interface Node {
   untried: number[];
 }
 
+interface TrieNode {
+  /** Feasible leaves below this node. */
+  count: number;
+  readonly children: Map<number, TrieNode>;
+}
+
+/** Trie keys of a lattice point: (level,) k_Li, k_P, lattice index. */
+function trieKeys(domain: SearchDomain, p: GridPoint): number[] {
+  const keys = [p[0], p[1], domain.indexOf(p)];
+  return domain.temperature ? [levelOf(p), ...keys] : keys;
+}
+
 /**
- * Feasible-prefix trie of the lattice in canonical order (k_Li, k_P, k_Ge;
- * k_S is implied). Built from the domain's own enumeration, so every prefix it
- * offers has a feasible completion (constraint-aware prefix pruning for the
- * charge-neutral section and element bounds).
+ * Feasible-prefix trie of the lattice in canonical order (temperature level
+ * for thermal domains, then k_Li, k_P, k_Ge; k_S is implied). Built from the
+ * domain's own enumeration, so every prefix it offers has a feasible
+ * completion (constraint-aware prefix pruning for the charge-neutral section
+ * and element bounds).
  */
 class PrefixTrie {
-  /** k_Li -> k_P -> lattice indices (one per feasible k_Ge). */
-  readonly levels = new Map<number, Map<number, number[]>>();
+  readonly root: TrieNode = { count: 0, children: new Map() };
+  readonly depth: number;
   constructor(domain: SearchDomain) {
+    this.depth = domain.temperature ? 4 : 3;
     for (let i = 0; i < domain.size; i++) {
-      const p = domain.pointAt(i);
-      let l1 = this.levels.get(p[0]);
-      if (!l1) this.levels.set(p[0], (l1 = new Map()));
-      let l2 = l1.get(p[1]);
-      if (!l2) l1.set(p[1], (l2 = []));
-      l2.push(i);
+      let node = this.root;
+      node.count++;
+      for (const k of trieKeys(domain, domain.pointAt(i))) {
+        let ch = node.children.get(k);
+        if (!ch) node.children.set(k, (ch = { count: 0, children: new Map() }));
+        ch.count++;
+        node = ch;
+      }
     }
   }
   /** Child keys and leaf counts of the node at `path`. */
   children(path: readonly number[]): { keys: number[]; counts: number[] } {
-    if (path.length === 0) {
-      const keys = [...this.levels.keys()];
-      return {
-        keys,
-        counts: keys.map((k) => {
-          let c = 0;
-          for (const l of this.levels.get(k)!.values()) c += l.length;
-          return c;
-        }),
-      };
-    }
-    const l1 = this.levels.get(path[0]!)!;
-    if (path.length === 1) {
-      const keys = [...l1.keys()];
-      return { keys, counts: keys.map((k) => l1.get(k)!.length) };
-    }
-    const leaves = l1.get(path[1]!)!;
-    return { keys: leaves, counts: leaves.map(() => 1) };
+    let node = this.root;
+    for (const k of path) node = node.children.get(k)!;
+    const keys = [...node.children.keys()];
+    return { keys, counts: keys.map((k) => node.children.get(k)!.count) };
   }
 }
 
 /**
  * Monte Carlo tree search that builds a composition element by element in
- * canonical order (k_Li, then k_P, then k_Ge; k_S follows). Selection uses UCT
+ * canonical order (temperature level first for thermal domains, then k_Li,
+ * k_P, k_Ge; k_S follows). Selection uses UCT
  * on the best (default) or mean observed value below each node, normalised to
  * the running [min, max] range, with
  * progressive widening (a node may expand ceil(pw * visits^alpha) children)
@@ -118,7 +121,7 @@ class TreeSearch implements Optimizer {
 
   private makeNode(path: readonly number[], total: number): Node {
     this.stats.nodes++;
-    const untried = path.length < 3 ? [...this.trie.children(path).keys] : [];
+    const untried = path.length < this.trie.depth ? [...this.trie.children(path).keys] : [];
     for (let i = untried.length - 1; i > 0; i--) {
       const j = this.rng.int(i + 1);
       [untried[i], untried[j]] = [untried[j]!, untried[i]!];
@@ -136,7 +139,7 @@ class TreeSearch implements Optimizer {
   }
 
   private keysOf(p: GridPoint): number[] {
-    return [p[0], p[1], this.domain.indexOf(p)];
+    return trieKeys(this.domain, p);
   }
 
   private child(node: Node, prefix: readonly number[], key: number): Node {
@@ -156,7 +159,7 @@ class TreeSearch implements Optimizer {
     const keys = this.keysOf(p);
     const out = [this.root];
     let node = this.root;
-    for (let d = 0; d < 3; d++) {
+    for (let d = 0; d < this.trie.depth; d++) {
       node = this.child(node, keys.slice(0, d), keys[d]!);
       out.push(node);
     }
@@ -179,7 +182,7 @@ class TreeSearch implements Optimizer {
     this.stats.rollouts++;
     let cur = prefix;
     let n: Node | undefined = node;
-    while (cur.length < 3) {
+    while (cur.length < this.trie.depth) {
       const { keys, counts } = this.trie.children(cur);
       // Weight each child by its number of unevaluated leaves.
       const w = keys.map((k, i) => {
@@ -204,20 +207,20 @@ class TreeSearch implements Optimizer {
       n = n?.children.get(keys[pick]!);
       cur = [...cur, keys[pick]!];
     }
-    return cur[2]!;
+    return cur[cur.length - 1]!;
   }
 
   ask(): GridPoint {
     let node = this.root;
     const prefix: number[] = [];
-    while (node.depth < 3) {
+    while (node.depth < this.trie.depth) {
       const limit = Math.max(1, Math.ceil(this.pw * Math.pow(node.visits + 1, this.alpha)));
       const expanded = [...node.children.entries()].filter(([, ch]) => this.open(ch));
       if (node.untried.length > 0 && (expanded.length < limit || expanded.length === 0)) {
         const key = node.untried[node.untried.length - 1]!;
         const ch = this.child(node, prefix, key);
         prefix.push(key);
-        const leaf = prefix.length === 3 ? key : this.rollout([...prefix], ch);
+        const leaf = prefix.length === this.trie.depth ? key : this.rollout([...prefix], ch);
         return this.domain.pointAt(leaf);
       }
       let best: [number, Node] | null = null;
