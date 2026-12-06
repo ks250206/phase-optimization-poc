@@ -15,7 +15,10 @@ import { SCENARIOS } from "../../src/property/scenarios";
 import { OPTIMIZERS } from "../../src/optimizers/registry";
 import { saAcceptance, saTemperature } from "../../src/optimizers/sa";
 import { SobolSequence, unitToSimplexWeights } from "../../src/optimizers/sobol";
-import { expectedImprovement } from "../../src/optimizers/gp";
+import { expectedImprovement, extendGp, fitGp } from "../../src/optimizers/gp";
+import { swapAcceptance } from "../../src/optimizers/pt";
+import { potentiallyOptimal } from "../../src/optimizers/direct";
+import { symmetricEigen } from "../../src/optimizers/common";
 
 const s1 = SCENARIOS.S1;
 const model = createTruthModel(s1);
@@ -168,5 +171,95 @@ describe("algorithm rules", () => {
     const keys = Object.keys(domain);
     for (const k of ["evaluate", "hull", "scenario", "field", "phases"])
       expect(keys).not.toContain(k);
+  });
+});
+
+describe("P1 optimizers and shared machinery", () => {
+  it("registers CMA-ES, PSO, parallel tempering, DIRECT and MCTS", () => {
+    const ids = OPTIMIZERS.map((o) => o.id);
+    for (const id of ["cmaes", "pso", "pt", "direct", "mcts"]) expect(ids).toContain(id);
+  });
+
+  it("noise-free runs never re-measure a composition (known values are reused)", () => {
+    for (const id of ["sa", "pso", "cmaes", "pt", "direct", "mcts", "greedy", "bo"] as const) {
+      const r = runToCompletion({ ...config(id), budget: 150 }, domain, model);
+      expect(r.duplicates, id).toBe(0);
+    }
+    // Disabling SA memoisation brings duplicates back (plain Metropolis chain).
+    const plain = runToCompletion(
+      { ...config("sa"), budget: 150, params: { memoize: false } },
+      domain,
+      model,
+    );
+    expect(plain.duplicates).toBeGreaterThan(0);
+  });
+
+  it("noisy runs may re-measure (memoisation is disabled)", () => {
+    const s5 = createTruthModel(SCENARIOS.S5);
+    for (const id of ["sa", "pt", "pso", "cmaes"] as const) {
+      const r = runToCompletion({ ...config(id), scenarioId: "S5", budget: 120 }, domain, s5);
+      expect(r.truth.length).toBe(120);
+    }
+  });
+
+  it("replica-exchange swap acceptance follows min(1, exp((b_i - b_j)(f_j - f_i)))", () => {
+    expect(swapAcceptance(10, 1, -3, -2)).toBe(1);
+    expect(swapAcceptance(10, 1, -2, -3)).toBeCloseTo(Math.exp(-9), 12);
+    expect(swapAcceptance(2, 2, -2, -3)).toBe(1);
+  });
+
+  it("DIRECT selects the potentially optimal simplices on the upper-right hull", () => {
+    const items = [
+      { size: 0.1, value: 1.0 }, // best value
+      { size: 0.1, value: 0.5 }, // dominated in its size class
+      { size: 0.2, value: 0.95 }, // on the hull
+      { size: 0.3, value: 0.4 }, // below the hull
+      { size: 0.5, value: 0.6 }, // largest: always potentially optimal
+    ];
+    expect(potentiallyOptimal(items).sort((a, b) => a - b)).toEqual([0, 2, 4]);
+  });
+
+  it("symmetric eigendecomposition reconstructs the matrix", () => {
+    const a = [4, 1, 0.5, 1, 3, 0.2, 0.5, 0.2, 2];
+    const { values, vectors } = symmetricEigen(a, 3);
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 3; j++) {
+        let s = 0;
+        for (let k = 0; k < 3; k++) s += vectors[i * 3 + k]! * values[k]! * vectors[j * 3 + k]!;
+        expect(s).toBeCloseTo(a[i * 3 + j]!, 10);
+      }
+  });
+
+  it("GP: Cholesky extension equals a full refit; subset sd is an upper bound", () => {
+    const rng = createRng(11);
+    const n = 40;
+    const xs = new Float64Array(n * 3);
+    const ys = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      xs[3 * i] = rng.next() * 0.5;
+      xs[3 * i + 1] = rng.next() * 0.3;
+      xs[3 * i + 2] = rng.next() * 0.2;
+      ys[i] = Math.sin(7 * xs[3 * i]!) - xs[3 * i + 1]!;
+    }
+    const hyper = { lengthscale: 0.15, noise: 1e-4 };
+    const small = fitGp(xs.slice(0, 3 * 30), ys.slice(0, 30), hyper)!;
+    const extended = extendGp(small, xs, ys)!;
+    const full = fitGp(xs, ys, hyper)!;
+    expect(extended.n).toBe(n);
+    expect(extended.logMarginal).toBeCloseTo(full.logMarginal, 6);
+    const k = new Float64Array(n);
+    for (let t = 0; t < 50; t++) {
+      const x = [rng.next() * 0.5, rng.next() * 0.3, rng.next() * 0.2];
+      const a = extended.predict(x);
+      const b = full.predict(x);
+      expect(a.mean).toBeCloseTo(b.mean, 8);
+      expect(a.sd).toBeCloseTo(b.sd, 8);
+      full.predictMean(x, k);
+      const k2 = Float64Array.from(k);
+      const exact = full.sdFromK(k2);
+      for (const m of [1, 4, 8, 16])
+        expect(full.sdUpperFromK(k, m)).toBeGreaterThanOrEqual(exact - 1e-12);
+      expect(full.sdUpperFromK(k, 8)).toBeLessThanOrEqual(full.sdUpperFromK(k, 1) + 1e-12);
+    }
   });
 });

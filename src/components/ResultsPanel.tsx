@@ -19,6 +19,7 @@ import type { Action, AppState, BenchmarkConfig } from "../app/state";
 import { OPTIMIZERS } from "../optimizers/registry";
 import type { OptimizerId } from "../optimizers/types";
 import { AlgorithmSwatch } from "./ConfigRail";
+import { PerformanceProfile } from "./PerformanceProfile";
 import type { SearchDomain } from "../domain/searchDomain";
 
 interface Props {
@@ -310,6 +311,8 @@ export function ResultsPanel({
           </p>
         </div>
       )}
+
+      <PerformanceProfile runs={runs} workers={cfg?.workers ?? null} />
 
       <details className="text-[12px]">
         <summary className="cursor-pointer text-muted">

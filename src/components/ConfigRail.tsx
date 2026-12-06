@@ -236,23 +236,50 @@ export function ConfigRail({
                 <details className="ml-6 mt-1">
                   <summary className="cursor-pointer text-[12px] text-muted">Parameters</summary>
                   <div className="mt-1 grid grid-cols-2 gap-2">
-                    {o.paramSpecs.map((p) => (
-                      <Field key={p.key} label={p.label}>
-                        <input
-                          type="number"
-                          min={p.min}
-                          max={p.max}
-                          step={p.step}
-                          disabled={running}
-                          value={Number(c.params[o.id]?.[p.key] ?? o.defaults[p.key])}
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            if (Number.isFinite(v))
-                              dispatch({ type: "param", optimizerId: o.id, key: p.key, value: v });
-                          }}
-                        />
-                      </Field>
-                    ))}
+                    {o.paramSpecs.map((p) =>
+                      p.kind === "boolean" ? (
+                        <label
+                          key={p.key}
+                          className="col-span-2 flex items-center gap-2 text-[12px] text-muted"
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={running}
+                            checked={(c.params[o.id]?.[p.key] ?? o.defaults[p.key]) !== false}
+                            onChange={(e) =>
+                              dispatch({
+                                type: "param",
+                                optimizerId: o.id,
+                                key: p.key,
+                                value: e.target.checked,
+                              })
+                            }
+                          />
+                          {p.label}
+                        </label>
+                      ) : (
+                        <Field key={p.key} label={p.label}>
+                          <input
+                            type="number"
+                            min={p.min}
+                            max={p.max}
+                            step={p.step}
+                            disabled={running}
+                            value={Number(c.params[o.id]?.[p.key] ?? o.defaults[p.key])}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (Number.isFinite(v))
+                                dispatch({
+                                  type: "param",
+                                  optimizerId: o.id,
+                                  key: p.key,
+                                  value: v,
+                                });
+                            }}
+                          />
+                        </Field>
+                      ),
+                    )}
                   </div>
                 </details>
               )}

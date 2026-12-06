@@ -1,7 +1,7 @@
 import type { GridPoint } from "../domain/composition";
 import type { Rng } from "../domain/rng";
 import type { SearchDomain } from "../domain/searchDomain";
-import { expectedImprovement, fitGp, fitGpGrid, type GpModel } from "./gp";
+import { expectedImprovement, extendGp, fitGp, fitGpGrid, type GpModel } from "./gp";
 import {
   VisitedSet,
   num,
@@ -36,6 +36,7 @@ class BayesianOptimization implements Optimizer {
   private readonly nLocal: number;
   private readonly maxTrain: number;
   private readonly refitEvery: number;
+  private readonly boundPoints: number;
   private sinceRefit = Infinity;
   private stats = {
     candidates: 0,
@@ -47,6 +48,7 @@ class BayesianOptimization implements Optimizer {
     fitMs: 0,
     acqMs: 0,
     exactPredictions: 0,
+    extensions: 0,
   };
 
   constructor(params: OptimizerParams) {
@@ -55,6 +57,7 @@ class BayesianOptimization implements Optimizer {
     this.nLocal = Math.round(num(params, "localCandidates", 128));
     this.maxTrain = Math.round(num(params, "maxTrain", 256));
     this.refitEvery = Math.max(1, Math.round(num(params, "refitEvery", 8)));
+    this.boundPoints = Math.max(1, Math.min(16, Math.round(num(params, "boundPoints", 8))));
   }
 
   initialize(
@@ -93,6 +96,7 @@ class BayesianOptimization implements Optimizer {
   private fit(): void {
     const t0 = performance.now();
     const idx = this.trainingSet();
+    const prevIdx = this.trainIdx;
     this.trainIdx = idx;
     const xs = new Float64Array(idx.length * 3);
     const ys = new Float64Array(idx.length);
@@ -105,11 +109,26 @@ class BayesianOptimization implements Optimizer {
     });
     const refit = this.sinceRefit >= this.refitEvery || idx.length <= 64 || !this.model;
     if (refit) {
-      this.model = fitGpGrid(xs, ys, LENGTHSCALES, this.ctx.noisy ? NOISES_NOISY : NOISES_DET);
+      const noises = this.ctx.noisy ? NOISES_NOISY : NOISES_DET;
+      // Full ML-II grid while data are few; afterwards a local grid search
+      // around the current lengthscale (neighbouring grid values) halves the cost.
+      let ls = LENGTHSCALES;
+      if (this.model && idx.length > 64) {
+        const at = LENGTHSCALES.indexOf(this.model.hyper.lengthscale);
+        if (at >= 0) ls = LENGTHSCALES.slice(Math.max(0, at - 1), at + 2);
+      }
+      this.model = fitGpGrid(xs, ys, ls, noises) ?? fitGpGrid(xs, ys, LENGTHSCALES, noises);
       this.sinceRefit = 0;
     } else {
+      // Same hyperparameters: extend the Cholesky factor when the training set
+      // only grew at the end (always the case while n <= maxTrain).
+      const prefix = prevIdx.length <= idx.length && prevIdx.every((v, j) => idx[j] === v);
+      const extended = prefix ? extendGp(this.model!, xs, ys) : null;
+      if (extended) this.stats.extensions++;
       this.model =
-        fitGp(xs, ys, this.model!.hyper) ?? fitGpGrid(xs, ys, LENGTHSCALES, NOISES_NOISY);
+        extended ??
+        fitGp(xs, ys, this.model!.hyper) ??
+        fitGpGrid(xs, ys, LENGTHSCALES, NOISES_NOISY);
     }
     this.sinceRefit++;
     this.stats.fits++;
@@ -171,9 +190,9 @@ class BayesianOptimization implements Optimizer {
     const cands = this.candidates();
     this.stats.candidates = cands.length;
     if (cands.length === 0) return this.visited.sampleUnvisited(this.rng);
-    // Exact pruning: EI is increasing in sd and sd <= sd given the single most
-    // correlated training point, so a candidate
-    // whose EI(mean, priorSd) cannot beat the best exact EI is skipped.
+    // Exact pruning: EI is increasing in sd and the posterior sd is bounded by
+    // the sd given only the `boundPoints` most correlated training points, so a
+    // candidate whose bound EI cannot beat the best exact EI is skipped.
     const xi = this.xi * model.scale;
     const nC = cands.length;
     const means = new Float64Array(nC);
@@ -181,7 +200,12 @@ class BayesianOptimization implements Optimizer {
     const k = new Float64Array(model.n);
     for (let c = 0; c < nC; c++) {
       means[c] = model.predictMean(this.feature(cands[c]!), k);
-      bound[c] = expectedImprovement(means[c]!, model.sdUpperFromK(k), incumbent, xi);
+      bound[c] = expectedImprovement(
+        means[c]!,
+        model.sdUpperFromK(k, this.boundPoints),
+        incumbent,
+        xi,
+      );
     }
     const order = Array.from({ length: nC }, (_, c) => c).sort(
       (a, b) => bound[b]! - bound[a]! || a - b,
@@ -234,11 +258,18 @@ export const boFactory: OptimizerFactory = {
   id: "bo",
   label: "Bayesian optimization",
   short: "BO",
-  version: "1.0.0",
+  version: "1.1.0",
   priority: "P0",
   description:
     "GP (Matérn 5/2, standardised y, Cholesky + jitter, ML-II grid) + expected improvement over global + local candidates.",
-  defaults: { xi: 0.01, candidates: 384, localCandidates: 128, maxTrain: 256, refitEvery: 8 },
+  defaults: {
+    xi: 0.01,
+    candidates: 384,
+    localCandidates: 128,
+    maxTrain: 256,
+    refitEvery: 8,
+    boundPoints: 8,
+  },
   paramSpecs: [
     { key: "xi", label: "EI ξ (std units)", kind: "number", min: 0, max: 1, step: 0.01 },
     {
@@ -266,6 +297,7 @@ export const boFactory: OptimizerFactory = {
       step: 16,
     },
     { key: "refitEvery", label: "Hyper refit interval", kind: "integer", min: 1, max: 64, step: 1 },
+    { key: "boundPoints", label: "EI bound points", kind: "integer", min: 1, max: 16, step: 1 },
   ],
   create: (params) => new BayesianOptimization(params),
 };

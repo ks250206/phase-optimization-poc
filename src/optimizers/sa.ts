@@ -2,6 +2,7 @@ import type { GridPoint } from "../domain/composition";
 import type { Rng } from "../domain/rng";
 import type { SearchDomain } from "../domain/searchDomain";
 import {
+  VisitedSet,
   bestOf,
   num,
   type Observation,
@@ -35,6 +36,12 @@ export function saAcceptance(fNew: number, fOld: number, temperature: number): n
  * Infeasible proposals are self-loops (never sent to the oracle), so the
  * proposal kernel stays symmetric and no Hastings correction is needed.
  * T is a virtual temperature in objective units (log10 S/cm), not physical.
+ *
+ * Memoisation (noise-free scenarios only): a proposal the chain has already
+ * observed is not sent to the oracle again. The Metropolis step is applied
+ * with the remembered value at the current temperature ("virtual step") and a
+ * new proposal is drawn, so budget is only spent on new compositions. After
+ * `maxVirtual` consecutive virtual steps the chain jumps to an unvisited point.
  */
 class SimulatedAnnealing implements Optimizer {
   private domain!: SearchDomain;
@@ -49,12 +56,19 @@ class SimulatedAnnealing implements Optimizer {
   private readonly tEnd: number;
   private readonly maxStep: number;
   private readonly jumpProb: number;
+  private readonly memoize: boolean;
+  private readonly maxVirtual: number;
+  private memo = new Map<number, number>();
+  private visited!: VisitedSet;
+  private noisy = false;
   private stats = {
     accepted: 0,
     acceptedWorse: 0,
     rejected: 0,
     selfLoops: 0,
     jumps: 0,
+    virtualSteps: 0,
+    forcedJumps: 0,
     temperature: 0,
   };
 
@@ -63,6 +77,8 @@ class SimulatedAnnealing implements Optimizer {
     this.tEnd = num(params, "tEnd", 0.003);
     this.maxStep = Math.max(1, Math.round(num(params, "maxStep", 2)));
     this.jumpProb = num(params, "jumpProb", 0.02);
+    this.memoize = params.memoize !== false;
+    this.maxVirtual = Math.max(1, Math.round(num(params, "maxVirtual", 500)));
   }
 
   initialize(
@@ -74,6 +90,9 @@ class SimulatedAnnealing implements Optimizer {
     this.domain = domain;
     this.rng = rng;
     this.remaining = Math.max(1, ctx.budget - ctx.initialCount);
+    this.noisy = ctx.noisy;
+    this.visited = new VisitedSet(domain);
+    for (const o of initial) this.remember(o);
     const b = bestOf(initial);
     this.current = b ? b.point : domain.sample(rng);
     this.currentValue = b ? b.value! : -Infinity;
@@ -82,7 +101,15 @@ class SimulatedAnnealing implements Optimizer {
     this.stats.temperature = this.t0;
   }
 
-  ask(): GridPoint {
+  private remember(o: Observation): void {
+    this.visited.add(o.point);
+    if (this.memoize && !this.noisy) {
+      const v = o.failed || o.value === null ? -Infinity : o.value;
+      this.memo.set(this.domain.indexOf(o.point), v);
+    }
+  }
+
+  private propose(): GridPoint {
     for (let attempt = 0; attempt < 10_000; attempt++) {
       if (this.rng.next() < this.jumpProb) {
         this.stats.jumps++;
@@ -95,10 +122,35 @@ class SimulatedAnnealing implements Optimizer {
     return this.domain.sample(this.rng);
   }
 
+  ask(): GridPoint {
+    if (!this.memoize || this.noisy) return this.propose();
+    const temperature = saTemperature(this.t0, this.tEnd, this.t, this.remaining);
+    for (let k = 0; k < this.maxVirtual; k++) {
+      const p = this.propose();
+      const known = this.memo.get(this.domain.indexOf(p));
+      if (known === undefined) return p;
+      this.stats.virtualSteps++;
+      this.step(p, known, temperature);
+    }
+    this.stats.forcedJumps++;
+    return this.visited.sampleUnvisited(this.rng);
+  }
+
+  /** Metropolis step for an (observed or remembered) value. */
+  private step(point: GridPoint, value: number, temperature: number): void {
+    if (!Number.isFinite(value)) return;
+    const a = saAcceptance(value, this.currentValue, temperature);
+    if (a >= 1 || this.rng.next() < a) {
+      this.current = point;
+      this.currentValue = value;
+    }
+  }
+
   tell(o: Observation): void {
     const temperature = saTemperature(this.t0, this.tEnd, this.t, this.remaining);
     this.stats.temperature = temperature;
     this.t++;
+    this.remember(o);
     if (o.failed || o.value === null) {
       this.stats.rejected++;
       return;
@@ -131,16 +183,25 @@ export const saFactory: OptimizerFactory = {
   id: "sa",
   label: "Simulated annealing",
   short: "SA",
-  version: "1.0.0",
+  version: "1.1.0",
   priority: "P0",
   description:
-    "Metropolis chain from the best initial point; symmetric integer moves + uniform global jumps; geometric cooling over the remaining budget.",
-  defaults: { t0: 0.3, tEnd: 0.003, maxStep: 2, jumpProb: 0.02 },
+    "Metropolis chain from the best initial point; symmetric integer moves + uniform global jumps; geometric cooling over the remaining budget. Noise-free runs reuse remembered values instead of re-measuring.",
+  defaults: { t0: 0.3, tEnd: 0.003, maxStep: 2, jumpProb: 0.02, memoize: true, maxVirtual: 500 },
   paramSpecs: [
     { key: "t0", label: "T0", kind: "number", min: 1e-4, max: 10, step: 0.05 },
     { key: "tEnd", label: "Tend", kind: "number", min: 1e-5, max: 1, step: 0.001 },
     { key: "maxStep", label: "Max step", kind: "integer", min: 1, max: 10, step: 1 },
     { key: "jumpProb", label: "Jump prob.", kind: "number", min: 0, max: 0.5, step: 0.01 },
+    { key: "memoize", label: "Reuse known values", kind: "boolean" },
+    {
+      key: "maxVirtual",
+      label: "Max virtual steps",
+      kind: "integer",
+      min: 1,
+      max: 10000,
+      step: 50,
+    },
   ],
   create: (params) => new SimulatedAnnealing(params),
 };

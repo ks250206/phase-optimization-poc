@@ -46,13 +46,19 @@ export interface ScenarioDef {
 }
 
 const S2_PHASES: PhaseDef[] = [
-  ...BASE_PHASES.map((p) => {
-    // Narrow basin: LGPS barely stable (small coexistence region) ...
-    if (p.id === "lgps") return { ...p, g: -0.958, volume: 0.6 };
-    return p;
-  }),
-  // ... and a broad, distant, slightly worse high-conductivity candidate
-  // (20-atom formula so that it is exactly representable on N = 100 / 200 / 400 lattices).
+  ...BASE_PHASES,
+  // A broad, distant, slightly worse high-conductivity decoy (20-atom formula so
+  // that it is exactly representable on N = 100 / 200 / 400 lattices). Its
+  // larger relative volume dominates mixtures and flattens the landscape around
+  // LGPS, leaving LGPS as an isolated peak with little gradient towards it.
+  { id: "x-lpgs", formula: "Li5PGe3S11", g: -0.94, logSigma: -2.45, volume: 1.5, synthetic: true },
+];
+
+// S4: a sharper variant for the sparse charge-neutral section. LGPS is barely
+// stable with a small relative volume (narrow basin) and the decoy is more
+// voluminous, so the bounded section keeps a deceptive landscape.
+const S4_PHASES: PhaseDef[] = [
+  ...BASE_PHASES.map((p) => (p.id === "lgps" ? { ...p, g: -0.958, volume: 0.6 } : p)),
   { id: "x-lpgs", formula: "Li5PGe3S11", g: -0.94, logSigma: -2.45, volume: 2.5, synthetic: true },
 ];
 
@@ -93,7 +99,7 @@ export const SCENARIOS: Readonly<Record<ScenarioId, ScenarioDef>> = {
     id: "S2",
     name: "S2 · Narrow basin",
     description:
-      "LGPS made barely stable with a small relative volume (narrow basin) while a synthetic, voluminous Li5PGe3S11 phase gives a broad, distant, slightly worse basin.",
+      "A synthetic, voluminous Li5PGe3S11 decoy gives a broad, slightly worse plateau (regret 0.25) that surrounds an isolated LGPS optimum with little gradient towards it.",
     kind: "phase",
     phases: S2_PHASES,
     beta: 0.5,
@@ -125,9 +131,9 @@ export const SCENARIOS: Readonly<Record<ScenarioId, ScenarioDef>> = {
     id: "S4",
     name: "S4 · Charge-neutral and bounded",
     description:
-      "S2 landscape restricted to the Li(+1)/P(+5)/Ge(+4)/S(−2) charge-neutral section with 0.25 ≤ x_Li ≤ 0.60.",
+      "Narrow-basin landscape (LGPS barely stable, small volume; voluminous Li5PGe3S11 decoy) restricted to the Li(+1)/P(+5)/Ge(+4)/S(−2) charge-neutral section with 0.25 ≤ x_Li ≤ 0.60.",
     kind: "phase",
-    phases: S2_PHASES,
+    phases: S4_PHASES,
     beta: 0.5,
     interfaces: [],
     smooth: null,

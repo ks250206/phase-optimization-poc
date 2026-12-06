@@ -76,12 +76,20 @@ export interface GpModel {
   predictMean(x: ArrayLike<number>, kOut: Float64Array): number;
   /** Posterior sd (original units) from k(x, X) (destroys kOut). O(n^2). */
   sdFromK(kOut: Float64Array): number;
-  /** Upper bound of the posterior sd from k(x, X) using the single most correlated point. O(n). */
-  sdUpperFromK(kOut: Float64Array): number;
+  /**
+   * Upper bound of the posterior sd from k(x, X): the posterior given only the
+   * `m` most correlated training points (conditioning on a subset never lowers
+   * the variance). O(n + m^3); m = 1 is the single-point bound.
+   */
+  sdUpperFromK(kOut: Float64Array, m?: number): number;
   /** Prior sd in original units (upper bound of the posterior sd). */
   readonly priorSd: number;
   /** Posterior mean (original units) at training inputs. */
   trainMean(): Float64Array;
+  /** Lower Cholesky factor of K + (noise + jitter) I (row-major n×n). */
+  readonly chol: Float64Array;
+  /** Training inputs (n × 3). */
+  readonly xs: Float64Array;
 }
 
 function dist(xs: Float64Array, i: number, x: ArrayLike<number>): number {
@@ -94,15 +102,6 @@ function dist(xs: Float64Array, i: number, x: ArrayLike<number>): number {
 /** Fit a GP with fixed hyperparameters. Returns null if Cholesky fails even with max jitter. */
 export function fitGp(xs: Float64Array, ys: Float64Array, hyper: GpHyper): GpModel | null {
   const n = ys.length;
-  let mean = 0;
-  for (let i = 0; i < n; i++) mean += ys[i]!;
-  mean /= Math.max(1, n);
-  let v = 0;
-  for (let i = 0; i < n; i++) v += (ys[i]! - mean) ** 2;
-  const scale = n > 1 && v > 0 ? Math.sqrt(v / (n - 1)) : 1;
-  const yz = new Float64Array(n);
-  for (let i = 0; i < n; i++) yz[i] = (ys[i]! - mean) / scale;
-
   const base = new Float64Array(n * n);
   const xj = [0, 0, 0];
   for (let i = 0; i < n; i++) {
@@ -129,6 +128,62 @@ export function fitGp(xs: Float64Array, ys: Float64Array, hyper: GpHyper): GpMod
     jitter *= 10;
   }
   if (!l) return null;
+  return buildModel(xs, ys, hyper, l, jitter);
+}
+
+/**
+ * Append training points to a fitted GP without refactorising: with fixed
+ * hyperparameters and jitter the Cholesky factor of the enlarged kernel
+ * matrix extends by one row per point (O(n^2) each instead of O(n^3)).
+ * `xs` / `ys` must start with the previous model's training data. Returns
+ * null when the extension is not positive definite (caller refits).
+ */
+export function extendGp(prev: GpModel, xs: Float64Array, ys: Float64Array): GpModel | null {
+  const n0 = prev.n;
+  const n = ys.length;
+  if (n < n0) return null;
+  for (let i = 0; i < 3 * n0; i++) if (xs[i] !== prev.xs[i]) return null;
+  const { lengthscale, noise } = prev.hyper;
+  const l = new Float64Array(n * n);
+  for (let i = 0; i < n0; i++) l.set(prev.chol.subarray(i * n0, i * n0 + i + 1), i * n);
+  const x = [0, 0, 0];
+  for (let i = n0; i < n; i++) {
+    x[0] = xs[3 * i]!;
+    x[1] = xs[3 * i + 1]!;
+    x[2] = xs[3 * i + 2]!;
+    const row = i * n;
+    let ss = 0;
+    for (let j = 0; j < i; j++) {
+      let v = matern52(dist(xs, j, x), lengthscale);
+      const rj = j * n;
+      for (let k = 0; k < j; k++) v -= l[rj + k]! * l[row + k]!;
+      v /= l[rj + j]!;
+      l[row + j] = v;
+      ss += v * v;
+    }
+    const d = 1 + noise + prev.jitter - ss;
+    if (!(d > 1e-12)) return null;
+    l[row + i] = Math.sqrt(d);
+  }
+  return buildModel(xs, ys, prev.hyper, l, prev.jitter);
+}
+
+function buildModel(
+  xs: Float64Array,
+  ys: Float64Array,
+  hyper: GpHyper,
+  l: Float64Array,
+  jitter: number,
+): GpModel {
+  const n = ys.length;
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += ys[i]!;
+  mean /= Math.max(1, n);
+  let v = 0;
+  for (let i = 0; i < n; i++) v += (ys[i]! - mean) ** 2;
+  const scale = n > 1 && v > 0 ? Math.sqrt(v / (n - 1)) : 1;
+  const yz = new Float64Array(n);
+  for (let i = 0; i < n; i++) yz[i] = (ys[i]! - mean) / scale;
   const tmp = forwardSolve(l, n, yz);
   const alpha = backSolve(l, n, tmp);
   let logdet = 0;
@@ -137,6 +192,12 @@ export function fitGp(xs: Float64Array, ys: Float64Array, hyper: GpHyper): GpMod
   for (let i = 0; i < n; i++) quad += tmp[i]! * tmp[i]!;
   const logMarginal = -0.5 * quad - logdet - 0.5 * n * Math.log(2 * Math.PI);
   const lf = l;
+  const diag = 1 + hyper.noise + jitter;
+  // Scratch for the subset bound (m <= 16).
+  const sub = new Float64Array(16 * 16);
+  const subK = new Float64Array(16);
+  const subIdx = new Int32Array(16);
+  const xa = [0, 0, 0];
   return {
     n,
     hyper,
@@ -144,6 +205,8 @@ export function fitGp(xs: Float64Array, ys: Float64Array, hyper: GpHyper): GpMod
     mean,
     scale,
     logMarginal,
+    chol: l,
+    xs,
     predict(x, scratch) {
       const ks = scratch && scratch.length >= n ? scratch : new Float64Array(n);
       let mu = 0;
@@ -174,12 +237,49 @@ export function fitGp(xs: Float64Array, ys: Float64Array, hyper: GpHyper): GpMod
       }
       return mean + scale * mu;
     },
-    sdUpperFromK(ks) {
-      // Posterior variance with all data <= variance given only the most correlated point.
-      let kmax = 0;
-      for (let i = 0; i < n; i++) if (ks[i]! > kmax) kmax = ks[i]!;
-      const denom = 1 + hyper.noise + jitter;
-      return scale * Math.sqrt(Math.max(1e-12, 1 - (kmax * kmax) / denom));
+    sdUpperFromK(ks, m = 1) {
+      const mm = Math.max(1, Math.min(16, m, n));
+      // Top-mm correlations by insertion into a small sorted list.
+      let cnt = 0;
+      for (let i = 0; i < n; i++) {
+        const k = ks[i]!;
+        if (cnt === mm && k <= subK[mm - 1]!) continue;
+        let p = cnt < mm ? cnt++ : mm - 1;
+        while (p > 0 && subK[p - 1]! < k) {
+          subK[p] = subK[p - 1]!;
+          subIdx[p] = subIdx[p - 1]!;
+          p--;
+        }
+        subK[p] = k;
+        subIdx[p] = i;
+      }
+      if (cnt === 0) return scale;
+      // Posterior variance given the subset: 1 - k_s^T (K_s + (noise+jitter) I)^-1 k_s.
+      for (let a = 0; a < cnt; a++) {
+        const ia = subIdx[a]!;
+        xa[0] = xs[3 * ia]!;
+        xa[1] = xs[3 * ia + 1]!;
+        xa[2] = xs[3 * ia + 2]!;
+        sub[a * cnt + a] = diag;
+        for (let b = 0; b < a; b++) {
+          const kab = matern52(dist(xs, subIdx[b]!, xa), hyper.lengthscale);
+          sub[a * cnt + b] = kab;
+          sub[b * cnt + a] = kab;
+        }
+      }
+      if (!cholesky(sub, cnt)) {
+        const kmax = subK[0]!;
+        return scale * Math.sqrt(Math.max(1e-12, 1 - (kmax * kmax) / diag));
+      }
+      let vv = 0;
+      for (let a = 0; a < cnt; a++) {
+        let s = subK[a]!;
+        for (let b = 0; b < a; b++) s -= sub[a * cnt + b]! * subK[b]!;
+        const va = s / sub[a * cnt + a]!;
+        subK[a] = va;
+        vv += va * va;
+      }
+      return scale * Math.sqrt(Math.max(1e-12, 1 - vv));
     },
     sdFromK(ks) {
       let vv = 0;
