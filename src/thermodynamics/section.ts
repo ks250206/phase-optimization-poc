@@ -1,5 +1,11 @@
 import { normalize, parseFormula, type Composition } from "../domain/composition";
-import { assemblageLabel, type ThermalEquilibrium, type ThermalSystem } from "./thermal";
+import {
+  assemblageLabel,
+  liquidGibbs,
+  solidGibbs,
+  type ThermalEquilibrium,
+  type ThermalSystem,
+} from "./thermal";
 
 /**
  * Phase-diagram sections through the Li–P–Ge–S tetrahedron, computed with the
@@ -238,4 +244,304 @@ export function regionAnchors(
         cells: cnt[r]!,
       });
   return out;
+}
+
+/** One reacting phase of an invariant reaction. */
+export interface ReactionPhase {
+  /** Formula (solid) or "L". */
+  readonly label: string;
+  /** Composition (atom fractions). */
+  readonly composition: readonly number[];
+  /** −1: consumed on heating (stable below T), +1: formed on heating. */
+  readonly side: -1 | 1;
+  /** Coefficient in formula units (atoms for the liquid), or null when not unique. */
+  readonly coefficient: number | null;
+}
+
+/**
+ * An invariant reaction of a T–x section: the assemblage changes at one
+ * temperature over a run of compositions (F = 0 there, by the phase rule).
+ */
+export interface InvariantReaction {
+  /** Reaction temperature (K). */
+  readonly t: number;
+  /** First and last grid column where the line was found (inclusive). */
+  readonly i0: number;
+  readonly i1: number;
+  readonly phases: readonly ReactionPhase[];
+  /** Readable reaction, e.g. "Li3PS4 + 2 Li4GeS4 → Li7PS6 + 2 Li2GeS3". */
+  readonly reaction: string;
+}
+
+/** Null space of a 4 × k matrix (columns = compositions), by Gauss–Jordan elimination. */
+function nullSpace(cols: readonly (readonly number[])[]): number[][] {
+  const k = cols.length;
+  const a = [0, 1, 2, 3].map((e) => cols.map((c) => c[e]!));
+  const pivots: number[] = [];
+  let row = 0;
+  for (let col = 0; col < k && row < 4; col++) {
+    let best = row;
+    for (let r = row + 1; r < 4; r++)
+      if (Math.abs(a[r]![col]!) > Math.abs(a[best]![col]!)) best = r;
+    if (Math.abs(a[best]![col]!) < 1e-9) continue;
+    [a[row], a[best]] = [a[best]!, a[row]!];
+    const p = a[row]![col]!;
+    for (let c = 0; c < k; c++) a[row]![c]! /= p;
+    for (let r = 0; r < 4; r++) {
+      if (r === row) continue;
+      const f = a[r]![col]!;
+      if (f !== 0) for (let c = 0; c < k; c++) a[r]![c]! -= f * a[row]![c]!;
+    }
+    pivots.push(col);
+    row++;
+  }
+  const out: number[][] = [];
+  for (let free = 0; free < k; free++) {
+    if (pivots.includes(free)) continue;
+    const v = new Array<number>(k).fill(0);
+    v[free] = 1;
+    pivots.forEach((pc, r) => (v[pc] = -a[r]![free]!));
+    out.push(v);
+  }
+  return out;
+}
+
+/** Small integer multiple of v (|v| > 0 entries), or null. */
+function integerRatio(v: readonly number[]): number[] | null {
+  const nz = v.filter((x) => Math.abs(x) > 1e-12);
+  const m = Math.min(...nz.map(Math.abs));
+  for (let s = 1; s <= 12; s++) {
+    const w = v.map((x) => (x / m) * s);
+    if (w.every((x) => Math.abs(x - Math.round(x)) < 1e-6 * s)) return w.map(Math.round);
+  }
+  return null;
+}
+
+/**
+ * Incremental detection of invariant reactions in a finished T–x section.
+ * Between every two rows, the columns whose assemblage changes are refined by
+ * bisection on T; a run of adjacent columns that change at the same
+ * temperature, whose phases on both sides balance in one reaction with
+ * common phase compositions, is an invariant reaction.
+ */
+export class InvariantJob {
+  readonly invariants: InvariantReaction[] = [];
+  private readonly system: ThermalSystem;
+  private readonly grid: SectionGrid;
+  private row = 0;
+  /** Bisection tolerance (K). */
+  private readonly tol: number;
+
+  constructor(system: ThermalSystem, grid: SectionGrid, tol = 0.02) {
+    this.system = system;
+    this.grid = grid;
+    this.tol = tol;
+  }
+
+  get done(): boolean {
+    return this.grid.spec.kind !== "binary" || this.row >= this.grid.height - 1;
+  }
+
+  step(budgetMs = 12): boolean {
+    const t0 = performance.now();
+    while (!this.done) {
+      this.scanRow(this.row++);
+      if (performance.now() - t0 > budgetMs) break;
+    }
+    return this.done;
+  }
+
+  private label(x: Composition, t: number): string {
+    return assemblageLabel(this.system.solve(x, t), this.system.phases);
+  }
+
+  private scanRow(j: number): void {
+    const g = this.grid;
+    const spec = g.spec;
+    if (spec.kind !== "binary") return;
+    const tAt = (jj: number) => spec.tMin + ((spec.tMax - spec.tMin) * jj) / (spec.nt - 1);
+    const changed = (i: number) => {
+      const a = g.region[j * g.width + i]!;
+      const b = g.region[(j + 1) * g.width + i]!;
+      return a >= 0 && b >= 0 && a !== b;
+    };
+    // Only runs of >= 2 adjacent changing columns can hold an invariant line.
+    let i = 0;
+    while (i < g.width) {
+      if (!changed(i)) {
+        i++;
+        continue;
+      }
+      let e = i;
+      while (e + 1 < g.width && changed(e + 1)) e++;
+      if (e > i) {
+        const below: string[] = [];
+        for (let k = i; k <= e; k++) below.push(g.names[g.region[j * g.width + k]!]!);
+        this.refineRun(i, e, tAt(j), tAt(j + 1), below);
+      }
+      i = e + 1;
+    }
+  }
+
+  /** Bisection of an assemblage change in (lo, hi) of column i, to width `tol`. */
+  private transition(i: number, lo: number, hi: number, tol: number): number {
+    const x = sectionCell(this.grid.spec, i, 0)!.x;
+    const below = this.label(x, lo);
+    while (hi - lo > tol) {
+      const mid = 0.5 * (lo + hi);
+      if (this.label(x, mid) === below) lo = mid;
+      else hi = mid;
+    }
+    return 0.5 * (lo + hi);
+  }
+
+  /**
+   * Lockstep bisection of a run of changing columns: all columns of a group
+   * are evaluated at the same temperature, and a group splits where its
+   * columns disagree. Columns of an invariant line change together; a sloped
+   * boundary breaks into single columns at once, which are dropped.
+   */
+  private refineRun(a: number, b: number, lo: number, hi: number, below: readonly string[]): void {
+    const coarse = Math.max(2, 50 * this.tol);
+    const xs: Composition[] = [];
+    for (let i = a; i <= b; i++) xs.push(sectionCell(this.grid.spec, i, 0)!.x);
+    const stack = [{ s: 0, e: b - a, lo, hi }];
+    while (stack.length) {
+      const gr = stack.pop()!;
+      if (gr.hi - gr.lo <= coarse) {
+        const rep = a + ((gr.s + gr.e) >> 1);
+        const t = this.transition(rep, gr.lo, gr.hi, this.tol);
+        const r = this.reaction(a + gr.s, a + gr.e, rep, t);
+        if (r) this.merge(r);
+        continue;
+      }
+      const mid = 0.5 * (gr.lo + gr.hi);
+      const still: boolean[] = [];
+      for (let k = gr.s; k <= gr.e; k++) still.push(this.label(xs[k]!, mid) === below[k]);
+      let k = 0;
+      while (k < still.length) {
+        let e = k;
+        while (e + 1 < still.length && still[e + 1] === still[k]) e++;
+        if (e > k)
+          stack.push({
+            s: gr.s + k,
+            e: gr.s + e,
+            lo: still[k] ? mid : gr.lo,
+            hi: still[k] ? gr.hi : mid,
+          });
+        k = e + 1;
+      }
+    }
+  }
+
+  /**
+   * Phases on both sides of t over the run of columns around `rep` that change
+   * assemblage within ±delta of t; null unless that run spans two columns and
+   * its phases balance in one reaction.
+   */
+  private reaction(a: number, b: number, rep: number, t: number): InvariantReaction | null {
+    const sys = this.system;
+    const delta = Math.max(0.1, 5 * this.tol);
+    const sides = (i: number) => {
+      const x = sectionCell(this.grid.spec, i, 0)!.x;
+      return [sys.solve(x, t - delta), sys.solve(x, t + delta)] as const;
+    };
+    const eqs = new Map<number, readonly [ThermalEquilibrium, ThermalEquilibrium]>();
+    const changes = (i: number) => {
+      if (!eqs.has(i)) eqs.set(i, sides(i));
+      const [lo, hi] = eqs.get(i)!;
+      return assemblageLabel(lo, sys.phases) !== assemblageLabel(hi, sys.phases);
+    };
+    if (!changes(rep)) return null;
+    let i0 = rep;
+    let i1 = rep;
+    while (i0 > a && changes(i0 - 1)) i0--;
+    while (i1 < b && changes(i1 + 1)) i1++;
+    if (i1 === i0) return null;
+    type P = { solid: number; comp: number[]; below: boolean; above: boolean };
+    const set: P[] = [];
+    for (let i = i0; i <= i1; i++) {
+      const pair = eqs.get(i)!;
+      for (const [side, eq] of [
+        [false, pair[0]],
+        [true, pair[1]],
+      ] as const) {
+        for (const p of eq.phases) {
+          const comp =
+            p.kind === "solid"
+              ? Array.from(sys.phases[p.index]!.composition)
+              : Array.from(p.composition);
+          const solid = p.kind === "solid" ? p.index : -1;
+          let q = set.find((o) =>
+            solid >= 0
+              ? o.solid === solid
+              : o.solid < 0 && Math.hypot(...comp.map((v, k) => v - o.comp[k]!)) < 0.01,
+          );
+          if (!q) {
+            q = { solid, comp, below: false, above: false };
+            set.push(q);
+          }
+          if (side) q.above = true;
+          else q.below = true;
+        }
+      }
+    }
+    if (set.length < 2) return null;
+    const ns = nullSpace(set.map((p) => p.comp));
+    if (ns.length !== 1) return null;
+    let nu = ns[0]!;
+    // Every listed phase must take part, and the reaction must change sign at t.
+    if (nu.some((v) => Math.abs(v) < 1e-9)) return null;
+    const gOf = (p: P, tt: number) =>
+      p.solid >= 0 ? solidGibbs(sys.phases[p.solid]!, tt) : liquidGibbs(sys.liquid, p.comp, tt);
+    const dG = (tt: number) => set.reduce((acc, p, k) => acc + nu[k]! * gOf(p, tt), 0);
+    if (dG(t + 5) > 0) nu = nu.map((v) => -v);
+    if (!(dG(t + 5) < 0 && dG(t - 5) > 0)) return null;
+    // Formula units for solids (atoms per formula unit), atoms for the liquid.
+    const perFu = set.map((p) =>
+      p.solid >= 0 ? sys.phases[p.solid]!.counts.reduce((s, c) => s + c, 0) : 1,
+    );
+    const fu = nu.map((v, k) => v / perFu[k]!);
+    const hasLiquid = set.some((p) => p.solid < 0);
+    const ints = hasLiquid ? null : integerRatio(fu.map(Math.abs));
+    const phases: ReactionPhase[] = set.map((p, k) => ({
+      label: p.solid >= 0 ? sys.phases[p.solid]!.formula : "L",
+      composition: p.comp,
+      side: nu[k]! < 0 ? -1 : 1,
+      coefficient: ints ? ints[k]! : null,
+    }));
+    const term = (p: ReactionPhase) =>
+      p.coefficient && p.coefficient !== 1 ? `${p.coefficient} ${p.label}` : p.label;
+    const side = (s: -1 | 1) =>
+      phases
+        .filter((p) => p.side === s)
+        .sort((p, q) => Number(p.label === "L") - Number(q.label === "L"))
+        .map(term)
+        .join(" + ");
+    return { t, i0, i1, phases, reaction: `${side(-1)} → ${side(1)}` };
+  }
+
+  /** Same reaction found in an overlapping or adjacent run (e.g. another row): extend. */
+  private merge(r: InvariantReaction): void {
+    const k = this.invariants.findIndex(
+      (o) => o.reaction === r.reaction && Math.abs(o.t - r.t) <= 5 * this.tol,
+    );
+    if (k < 0) {
+      this.invariants.push(r);
+      return;
+    }
+    const o = this.invariants[k]!;
+    this.invariants[k] = { ...o, i0: Math.min(o.i0, r.i0), i1: Math.max(o.i1, r.i1) };
+  }
+}
+
+/** Invariant reactions of a finished T–x section (synchronous; scripts and tests). */
+export function findInvariants(
+  system: ThermalSystem,
+  grid: SectionGrid,
+  tol = 0.02,
+): InvariantReaction[] {
+  const job = new InvariantJob(system, grid, tol);
+  while (!job.step(Infinity));
+  return job.invariants.sort((a, b) => a.t - b.t);
 }

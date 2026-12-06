@@ -6,11 +6,13 @@ import { SCENARIOS, type ScenarioId } from "../../src/property/scenarios";
 import { solveEquilibrium } from "../../src/thermodynamics/equilibrium";
 import {
   computeSection,
+  findInvariants,
   mixEndMembers,
   parseEndMember,
   regionAnchors,
 } from "../../src/thermodynamics/section";
 import {
+  assemblageLabel,
   DEFAULT_LIQUID,
   liquidEval,
   liquidGibbs,
@@ -259,5 +261,72 @@ describe("phase-diagram sections", () => {
     expect(g.names[g.region[12 * g.width]!]).toBe("GeS2");
     expect(g.liquids.every((l) => l === 0)).toBe(true);
     expect(g.value[0]).toBe(1);
+  });
+  it("finds invariant reactions of a T–x section: balanced, at one temperature, resolution-independent", () => {
+    const sys = createTruthModel(SCENARIOS.S7).thermal!;
+    const section = (nx: number, nt: number) =>
+      computeSection(sys, {
+        kind: "binary",
+        members: [parseEndMember("Li3PS4"), parseEndMember("Li4GeS4")],
+        tMin: 300,
+        tMax: 1500,
+        nx,
+        nt,
+      });
+    const g = section(41, 25);
+    const inv = findInvariants(sys, g);
+    expect(inv.length).toBeGreaterThanOrEqual(3);
+    // LGPS forms from its neighbours in a solid-state reaction (S7's synthesis window).
+    const lgps = inv.find((r) => r.reaction.endsWith("→ 2 Li10GeP2S12"));
+    expect(lgps).toBeDefined();
+    expect(lgps!.reaction).toBe("3 Li3PS4 + Li7PS6 + 2 Li2GeS3 → 2 Li10GeP2S12");
+    expect(lgps!.t).toBeGreaterThan(600);
+    expect(lgps!.t).toBeLessThan(800);
+    for (const r of inv) {
+      expect(r.i1).toBeGreaterThan(r.i0);
+      // Mass balance in formula units (solid-only reactions carry coefficients).
+      if (r.phases.every((p) => p.coefficient !== null)) {
+        const sum = [0, 0, 0, 0];
+        for (const p of r.phases) {
+          const c = parseFormula(p.label);
+          for (let e = 0; e < 4; e++) sum[e]! += p.side * p.coefficient! * c[e]!;
+        }
+        for (const v of sum) expect(Math.abs(v)).toBeLessThan(1e-9);
+      }
+      // The assemblage of a column on the line changes across t.
+      const x = mixEndMembers(g.spec.members, [1 - r.i0 / 40, r.i0 / 40]);
+      expect(assemblageLabel(sys.solve(x, r.t - 0.2), sys.phases)).not.toBe(
+        assemblageLabel(sys.solve(x, r.t + 0.2), sys.phases),
+      );
+    }
+    // Same reactions and temperatures on a finer grid.
+    const fine = findInvariants(sys, section(61, 37));
+    for (const r of inv) {
+      const m = fine.find((f) => f.reaction === r.reaction);
+      expect(m).toBeDefined();
+      expect(Math.abs(m!.t - r.t)).toBeLessThan(0.1);
+    }
+  });
+
+  it("finds the eutectic of a simple join and none in an isothermal section", () => {
+    const sys = createTruthModel(SCENARIOS.S7).thermal!;
+    const g = computeSection(sys, {
+      kind: "binary",
+      members: [parseEndMember("Li2S"), parseEndMember("GeS2")],
+      tMin: 300,
+      tMax: 1500,
+      nx: 41,
+      nt: 25,
+    });
+    const inv = findInvariants(sys, g);
+    const eutectics = inv.filter((r) => r.phases.length === 3 && r.reaction.endsWith("→ L"));
+    expect(eutectics.length).toBeGreaterThanOrEqual(2);
+    const ternary = computeSection(sys, {
+      kind: "ternary",
+      members: [parseEndMember("Li2S"), parseEndMember("P2S5"), parseEndMember("GeS2")],
+      temperature: 900,
+      n: 10,
+    });
+    expect(findInvariants(sys, ternary)).toEqual([]);
   });
 });

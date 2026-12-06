@@ -4,10 +4,16 @@
  * Pseudo-binary T–x:     SCENARIO=S7 vpx scripts/section.ts Li3PS4 Li4GeS4 [tMin tMax]
  * Pseudo-ternary at T:   SCENARIO=S7 vpx scripts/section.ts Li2S P2S5 GeS2 900
  * Env: SCENARIO (default S7), SCENARIO_SEED (default 0), NX / NT / N (grid size).
+ * T–x sections also list their invariant reactions.
  */
 import { createTruthModel, scenarioVariant } from "../src/property/objective";
 import { SCENARIOS, type ScenarioId } from "../src/property/scenarios";
-import { computeSection, parseEndMember, type SectionSpec } from "../src/thermodynamics/section";
+import {
+  computeSection,
+  findInvariants,
+  parseEndMember,
+  type SectionSpec,
+} from "../src/thermodynamics/section";
 
 const id = (process.env.SCENARIO ?? "S7") as ScenarioId;
 const variant = scenarioVariant(SCENARIOS[id], Number(process.env.SCENARIO_SEED ?? 0));
@@ -67,3 +73,12 @@ g.names.forEach((n, r) => console.log(`  ${ch(r)}  ${n}`));
 console.log(
   `${g.total} equilibria in ${ms.toFixed(0)} ms (${id}, seed ${process.env.SCENARIO_SEED ?? 0})`,
 );
+if (spec.kind === "binary") {
+  const t1 = performance.now();
+  const inv = findInvariants(system, g);
+  console.log(`invariant reactions (${(performance.now() - t1).toFixed(0)} ms):`);
+  for (const r of inv)
+    console.log(
+      `  ${r.t.toFixed(1).padStart(7)} K  x ${(r.i0 / (g.width - 1)).toFixed(2)}–${(r.i1 / (g.width - 1)).toFixed(2)}  ${r.reaction}`,
+    );
+}
