@@ -1,6 +1,7 @@
 # Phase Optimization PoC — Li–P–Ge–S 固体電解質探索 設計書
 
-- Status: implementation-ready proposal / v0.1
+- Status: implementation-ready proposal / v0.2
+- Mandatory comparison: Simulated Annealing (SA) + Bayesian Optimization (BO); neither may be omitted from the MVP.
 - Repository: ks250206/phase-optimization-poc
 - Target: GitHub Pages (static SPA)
 - Language: TypeScript throughout
@@ -55,7 +56,7 @@ GitHub Pagesのproject site用baseは /phase-optimization-poc/。SPAはhash navi
 
 一般のギブスの相律 F=C-P+2。固定T,pにおいて F=C-P=4-P。通常の非退化な平衡では最大4相。ここでFは相平衡の示強自由度であり、相分率が自由に変わることと区別する。特殊な縮退条件の多相共存を一般則で禁止するのではなく、初版は縮退しない人工モデルに限定する。
 
-各相 j に組成 c_j、モル原子当たり自由エネルギー g_j (eV/atom)、仮想Liイオン伝導率 sigma_j (S/cm)、仮想原子体積 v_j を割り当てる。温度・圧力は固定（表示上の既定値 300 K、1 bar、物性値の実測とは無関係）。
+各相 j に組成 c_j、原子当たり自由エネルギー g_j (eV/atom)、仮想Liイオン伝導率 sigma_j (S/cm)、仮想原子体積 v_j を割り当てる。温度・圧力は固定（表示上の既定値 300 K、1 bar、物性値の実測とは無関係）。
 
 任意の全体組成 x における平衡：
 
@@ -130,6 +131,8 @@ beta>=0 は人工的な異相界面ペナルティ（log10単位）。異相混�
 
 ## 6. 最適化アルゴリズム
 
+**焼きなまし法（SA）とベイズ最適化（BO）は最初の提案に由来する必須比較対象であり、いずれもP0のリリース要件とする。** UIの初期選択はSA・BO・Random。各手法は同じ評価予算、初期観測、可行組成集合、seedで比較し、全探索は有限格子上の真値基準として独立実行する。SAとBOのどちらかを後回しにした実装をMVP完了とはしない。
+
 | 手法 | 実装の要点 | 優先度 |
 |---|---|---|
 | Exhaustive enumeration | 格子の真値（reference only） | P0 |
@@ -149,11 +152,11 @@ beta>=0 は人工的な異相界面ペナルティ（log10単位）。異相混�
 | MAP-Elites | Li量・Ge量・相分率などdescriptorごとのelite | P2 |
 | GFlowNet | 多峰性の高報酬組成を生成する分布学習、学習コストを別計測 | P3 |
 
-SAのproposalは通常格子では元素対を一様選択して原子1個を移送し、不可能ならself-loop（不正組成はoracleへ送らない）。中性格子は対称な整数移動集合を用いる。asymmetric proposalを採用するならHastings補正。SA acceptance = min(1, exp((f_new-f_old)/T))。Tは仮想温度。Parallel temperingはbeta=1/Tで swap acceptance=min(1,exp((beta_i-beta_j)*(f_j-f_i)))。全chainの評価を合算する。
+SAのproposalは通常格子では元素対を一様選択して原子1個を移送し、不可能ならself-loop（不正組成はoracleへ送らない）。中性格子は対称な整数移動集合を用いる。asymmetric proposalを採用するならHastings補正。SA acceptance = min(1, exp((f_new-f_old)/T))。Tは仮想温度であり、物理温度とは異なる。初期値T0、終端Tendを設定し、既定の幾何冷却は T(t)=T0*(Tend/T0)^(t/max(1,B-1))（tは初期設計後の評価インデックス、Bは残り評価予算）。悪化遷移の受理数、棄却率、温度、現在値、best-so-farを保存し、温度パラメータは開発用シナリオで選ぶ。Parallel temperingはbeta=1/Tで swap acceptance=min(1,exp((beta_i-beta_j)*(f_j-f_i)))。全chainの評価を合算する。
 
-BOは3独立組成座標（または中性断面の2座標）でGPを学習。候補点でのEI計算は真値oracleを使わない。大規模候補集合は低偏差候補集合＋局所候補で近似し、候補数を記録。GPはO(n^3)のためbudgetが大きい場合、incremental Choleskyまたはサブセット等を別variantとして明示し、性能比較に計算コストを含める。MCTSの中性・上限条件は残り整数カウントから実現可能なprefixを事前DP等で判定。GFlowNet/多目的手法はMVPの必須要件にしない。
+BOは3独立組成座標（または中性断面の2座標）でGPを学習。最大化に対するEIは d=mu-f_incumbent-xi、z=d/s、EI=d*Phi(z)+s*phi(z)（sはGP事後標準偏差、sがほぼ0ならmax(0,d)）。ノイズありではincumbentの定義（事後平均等）を別途明記する。候補点でのEI計算は真値oracleを使わない。大規模候補集合は低偏差候補集合＋局所候補で近似し、候補数を記録。GPはO(n^3)のためbudgetが大きい場合、incremental Choleskyまたはサブセット等を別variantとして明示し、性能比較に計算コストを含める。MCTSの中性・上限条件は残り整数カウントから実現可能なprefixを事前DP等で判定。GFlowNet/多目的手法はMVPの必須要件にしない。
 
-各手法は共通ask/tell interface。noisy scenarioでは評価値の再取得を許可、deterministic scenarioでは重複提案を有限回resampleまたは明示的にカウントして処理。修復後の実際の組成をtellする。停止時に予算を超過しない。
+各手法は共通ask/tell interface。noisy scenarioでは評価値の再取得を許可する。deterministic scenarioでも全手法で同じ計数規則を適用し、oracleに送った重複点はキャッシュヒットでも評価予算1を消費する。未送信の無効提案・resampleは予算外だが回数と計算時間を記録する。修復後の実際の組成をtellする。停止時に予算を超過しない。
 
 ## 7. 公平なベンチマーク
 
@@ -183,8 +186,8 @@ Multiobjective (P2): reference Pareto front、hypervolume（共通reference poin
 
 - Desktop: 12-column grid、左のconfig rail 280–320px、中央の相図・下部のconvergence plot、右の組成inspector（必要時）。
 - Mobile: configを開閉可能にし、3D view → selected composition → benchmark plotsの順に縦配置。
-- Light/Dark切替、system default。CSS変数でbackground/foreground/border/surface/muted/algorithm/phaseを定義。科学データの色のみ意味を持たせ、色覚多様性に配慮したpalette + 線種/記号/テキストを併用する。
-- KPIはbest log sigma、reference regret、oracle callsを控えめに表示。仮想データの明示と単位・凡例・不確実性を常に維持。fontは本文14–16px、数値はtabular/monospace、余白は4/8px基準。
+- Light/Darkはsystem preferenceに追随し、既定では独立したテーマ切替UIを設けない。CSS変数でbackground/foreground/border/surface/muted/algorithm/phaseを定義。科学データの色のみ意味を持たせ、色覚多様性に配慮したpalette + 線種/記号/テキストを併用する。
+- KPIはbest log sigma、reference regret、oracle callsを控えめに表示。仮想データの明示と単位・凡例・不確実性を常に維持。fontは本文14–16px、数値はGeist Sansのtabular numerals（Monoはコード・識別子等のみ）、余白は4/8px基準。
 
 ### 8.2 Layout and interactions
 
@@ -305,13 +308,13 @@ Domain and optimizers:
 - No invalid point reaches oracle, never exceeds budget, reference optimum matches brute force, same seed and settings produce same discrete trace within documented floating-point limitations; worker count does not change single-run trace.
 - Random baseline and simple convex fixtures checked; each algorithm has small deterministic tests for mutation, update rules, boundary handling, stopping, noisy repeated evaluations.
 - Verify no oracle leakage from reference or visualization. Rendering does not influence random state.
-- Full grid N=100, 30 seeds, 6 MVP optimizers runnable; UI stays responsive, cancellation works, failures recover. Performance targets are goals, not measured promises (on typical desktop target <100 ms input response; report real device timings).
+- Full grid N=100, 30 seeds, 7 MVP optimizers runnable; UI stays responsive, cancellation works, failures recover. Performance targets are goals, not measured promises (on typical desktop target <100 ms input response; report real device timings).
 - Mobile and desktop layouts, light/dark contrast, keyboard access, color legend, reduced-motion, WebGL fallback.
 - CI: frozen lockfile install, typecheck/format/lint, unit/integration tests, production build, smoke test for project base + worker loading.
 
 ## 12. Release roadmap
 
-P0 (MVP): repository scaffold, pure TS phase core, N=100 grid/reference solver, S0/S1/S2/S4, Random/Sobol/Greedy/SA/DE/GA/BO, single/multi-seed benchmark, 3D tetrahedron/slices, convergence plot, result export, GitHub Pages CI. P0 done when all acceptance checks pass. 
+P0 (MVP): repository scaffold, pure TS phase core, N=100 grid/reference solver, S0/S1/S2/S4, Random/Sobol/Greedy/**SA**/DE/GA/**BO**, single/multi-seed benchmark, 3D tetrahedron/slices, convergence plot, result export, GitHub Pages CI. SAとBOを最優先で実装し、両方の公平な比較が動作することを公開の必須条件とする。P0 done when all acceptance checks pass. 
 P1: S3/S5 noise + interface proxies, CMA-ES/PSO/parallel tempering/MCTS/DIRECT, richer comparative statistics, persistence, performance profiling.
 P2: multiobjective NSGA-II/III, MAP-Elites, composition-dependent solid solution G models, temperature slices; stronger physical validation.
 P3: GFlowNet, WASM if profiling justifies it, optional coi-serviceworker for shared memory, optional Unkernel for Python/Linux numerical tooling.
