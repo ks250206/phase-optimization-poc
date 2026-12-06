@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check, test, build, smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Node from .node-version (26.x), pnpm from package.json "packageManager" (12.x).
+      - uses: voidzero-dev/setup-vp@v1.21.2
+        with:
+          node-version-file: .node-version
+          cache: true
+          run-install: false
+
+      - name: Install (frozen lockfile)
+        run: vp install --frozen-lockfile
+
+      - name: Format, lint, type check
+        run: vp check
+
+      - name: Unit and integration tests
+        run: vp test
+
+      - name: Validate scenario fixtures
+        run: vp run validate:scenarios
+
+      - name: Production build (GitHub Pages base)
+        run: vp build
+        env:
+          VITE_APP_COMMIT: ${{ github.sha }}
+
+      - name: Install Chromium for smoke test
+        run: vp exec playwright install --with-deps chromium
+
+      - name: Smoke test (project base + module workers + benchmark run)
+        run: vp run smoke

@@ -1,0 +1,98 @@
+/**
+ * Smoke test for the production build: serves dist/ under the GitHub Pages
+ * project base, checks module-worker loading (reference + benchmark workers),
+ * runs a tiny SA/BO/Random benchmark and verifies the results table.
+ *
+ * Usage: pnpm build && pnpm smoke
+ * Env: CHROMIUM_PATH (optional executable), SCREENSHOT=path.png (optional).
+ */
+import { spawn } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const PORT = 4179;
+const BASE = "/phase-optimization-poc/";
+const url = `http://127.0.0.1:${PORT}${BASE}`;
+
+const server = spawn(
+  "node_modules/.bin/vp",
+  ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"],
+  {
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true, // own process group so the whole server tree can be stopped
+  },
+);
+const stopServer = () => {
+  try {
+    if (server.pid) process.kill(-server.pid, "SIGTERM");
+  } catch {
+    server.kill();
+  }
+};
+let serverLog = "";
+server.stdout.on("data", (d) => (serverLog += d));
+server.stderr.on("data", (d) => (serverLog += d));
+
+async function waitForServer(): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) return;
+    } catch {
+      /* not up yet */
+    }
+    await sleep(200);
+  }
+  throw new Error(`preview server did not start:\n${serverLog}`);
+}
+
+const errors: string[] = [];
+let exitCode = 0;
+try {
+  await waitForServer();
+  const browser = await chromium.launch(
+    process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {},
+  );
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(url);
+  await page.getByRole("heading", { name: /Phase Optimization/ }).waitFor();
+
+  // Reference worker: exact optimum appears in the config rail.
+  await page
+    .getByText(/f\* = -2\.200/)
+    .first()
+    .waitFor({ timeout: 30_000 });
+
+  // Small benchmark: 2 seeds, budget 32 with default SA/BO/Random.
+  await page.getByLabel("Run seeds").fill("2");
+  await page.getByLabel("Budget (evals)").selectOption("32");
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByText(/done · 6\/6 runs/).waitFor({ timeout: 60_000 });
+
+  const rows = await page
+    .locator("#results-title")
+    .locator("xpath=ancestor::section[1]")
+    .locator("tbody tr")
+    .count();
+  if (rows !== 3) throw new Error(`expected 3 ranking rows, got ${rows}`);
+  for (const name of ["Simulated annealing", "Bayesian optimization", "Random"]) {
+    await page.locator("tbody").getByText(name).first().waitFor();
+  }
+  const canvas = await page.locator("canvas").count();
+  console.log(`canvas elements: ${canvas}`);
+  if (process.env.SCREENSHOT)
+    await page.screenshot({ path: process.env.SCREENSHOT, fullPage: true });
+  await browser.close();
+  if (errors.length) throw new Error(`console errors:\n${errors.join("\n")}`);
+  console.log("smoke: OK (base path, workers, benchmark run, ranking table)");
+} catch (e) {
+  console.error("smoke: FAILED", e);
+  exitCode = 1;
+} finally {
+  stopServer();
+}
+process.exit(exitCode);
