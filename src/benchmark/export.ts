@@ -29,6 +29,7 @@ export interface SerializedRun {
   readonly oracleMs: number;
   readonly elapsedMs: number;
   readonly diagnostics: Readonly<Record<string, number>>;
+  readonly fStar?: number;
 }
 
 const nanToNull = (a: ArrayLike<number>) => Array.from(a, (v) => (Number.isNaN(v) ? null : v));
@@ -54,6 +55,7 @@ export function serializeRun(r: RunResult): SerializedRun {
     oracleMs: r.oracleMs,
     elapsedMs: r.elapsedMs,
     diagnostics: r.diagnostics,
+    ...(r.fStar === undefined ? {} : { fStar: r.fStar }),
   };
 }
 
@@ -126,6 +128,7 @@ export function runsToCsv(runs: readonly RunResult[], fStar: number): string {
     csvRow([
       "optimizer",
       "run_seed",
+      "scenario_seed",
       "eval_index",
       "k_Li",
       "k_P",
@@ -158,6 +161,7 @@ export function runsToCsv(runs: readonly RunResult[], fStar: number): string {
         csvRow([
           r.config.optimizerId,
           r.config.runSeed,
+          r.config.scenarioSeed,
           i + 1,
           ...k,
           ...k.map((v) => (v / n).toFixed(6)),
@@ -167,7 +171,7 @@ export function runsToCsv(runs: readonly RunResult[], fStar: number): string {
           f & FLAG_INITIAL ? 1 : 0,
           r.truth[i],
           r.bestTrue[i],
-          Math.max(0, fStar - r.bestTrue[i]!),
+          Math.max(0, (r.fStar ?? fStar) - r.bestTrue[i]!),
         ]),
       );
     }

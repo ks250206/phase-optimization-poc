@@ -43,6 +43,9 @@ export interface SummaryOptions {
   readonly fStar: number;
 }
 
+/** The run's own instance optimum when known, else the shared reference. */
+export const runFStar = (r: RunResult, fallback: number): number => r.fStar ?? fallback;
+
 export function finalRegrets(
   runs: readonly RunResult[],
   fStar: number,
@@ -50,7 +53,7 @@ export function finalRegrets(
 ): number[] {
   return runs.map((r) => {
     const i = Math.min(checkpoint, r.bestTrue.length) - 1;
-    return Math.max(0, fStar - r.bestTrue[i]!);
+    return Math.max(0, runFStar(r, fStar) - r.bestTrue[i]!);
   });
 }
 
@@ -67,8 +70,8 @@ export function summarize(
     if (runs.length === 0) continue;
     const cp = Math.min(opts.checkpoint, runs[0]!.bestTrue.length);
     const regrets = finalRegrets(runs, opts.fStar, cp);
-    const rec = runs.map((r) => Math.max(0, opts.fStar - r.recommendedTrue[cp - 1]!));
-    const traces = runs.map((r) => regretTrace(r.bestTrue, opts.fStar));
+    const rec = runs.map((r) => Math.max(0, runFStar(r, opts.fStar) - r.recommendedTrue[cp - 1]!));
+    const traces = runs.map((r) => regretTrace(r.bestTrue, runFStar(r, opts.fStar)));
     const ttt = traces.map((t) => timeToTarget(t, opts.epsilon, cp));
     base.push({
       optimizerId: id,

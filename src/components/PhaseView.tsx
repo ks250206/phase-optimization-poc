@@ -364,6 +364,13 @@ export function PhaseView({ state, dispatch, hull, domain, facet, selectedRun }:
         <span className="w-28 text-right tabular-nums text-muted">
           {selectedRun ? `${count} / ${budget} evals` : "—"}
         </span>
+        {selectedRun && selectedRun.config.scenarioSeed !== state.config.scenarioSeed && (
+          <span className="basis-full text-[11px] text-warn">
+            This run used problem instance (scenario seed) {selectedRun.config.scenarioSeed}; the
+            diagram shows seed {state.config.scenarioSeed}, so its samples are drawn over a
+            different phase system.
+          </span>
+        )}
       </div>
     </section>
   );

@@ -2,7 +2,7 @@ import type { Composition } from "../domain/composition";
 import type { DomainSpec } from "../domain/searchDomain";
 import { BASE_PHASES, type PhaseDef } from "../thermodynamics/phase";
 
-export type ScenarioId = "S0" | "S1" | "S2" | "S3" | "S4" | "S5";
+export type ScenarioId = "S0" | "S1" | "S2" | "S3" | "S4" | "S5" | "S6";
 
 export interface InterfaceBonus {
   readonly a: string;
@@ -41,8 +41,14 @@ export interface ScenarioDef {
   readonly logSigmaFloor: number;
   /** Default lattice resolution N for this scenario. */
   readonly defaultResolution: number;
-  /** Phase-derived (S1–S5) vs. analytic control (S0). */
+  /** Phase-derived (S1–S6) vs. analytic control (S0). */
   readonly phaseDerived: boolean;
+  /**
+   * "random-phases": the compound set itself is generated from the scenario
+   * seed (S6); `phases` then only holds the elemental/binary frame for display
+   * before an instance is built.
+   */
+  readonly generator?: "random-phases";
 }
 
 const S2_PHASES: PhaseDef[] = [
@@ -161,6 +167,25 @@ export const SCENARIOS: Readonly<Record<ScenarioId, ScenarioDef>> = {
     logSigmaFloor: -12,
     defaultResolution: 100,
     phaseDerived: true,
+  },
+  S6: {
+    id: "S6",
+    name: "S6 · Random phase system",
+    description:
+      "Each scenario seed generates a different synthetic compound set (5–9 charge-balanced line compounds with random stoichiometry, energy, conductivity and volume), so the optimum moves between instances. Use 'instance per run' to average over many problems.",
+    kind: "phase",
+    phases: BASE_PHASES.filter((p) =>
+      ["Li", "P", "Ge", "S", "li2s", "p2s5", "ges2"].includes(p.id),
+    ),
+    beta: 0.5,
+    interfaces: [],
+    smooth: null,
+    noise: null,
+    domain: { kind: "full", bounds: null },
+    logSigmaFloor: -12,
+    defaultResolution: 100,
+    phaseDerived: true,
+    generator: "random-phases",
   },
 };
 

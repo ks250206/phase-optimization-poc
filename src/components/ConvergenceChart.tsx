@@ -11,6 +11,8 @@ interface Props {
   mode: "regret" | "best";
   epsilon: number;
   initialCount: number;
+  /** False when runs use different instances (their f* differ): hide the f* line. */
+  sharedReference?: boolean;
 }
 
 const W = 860;
@@ -19,7 +21,7 @@ const M = { l: 56, r: 16, t: 14, b: 36 };
 const FLOOR = 1e-3;
 
 export const ConvergenceChart = forwardRef<SVGSVGElement, Props>(function ConvergenceChart(
-  { groups, fStar, mode, epsilon, initialCount },
+  { groups, fStar, mode, epsilon, initialCount, sharedReference = true },
   ref,
 ) {
   const series = useMemo(() => {
@@ -35,7 +37,7 @@ export const ConvergenceChart = forwardRef<SVGSVGElement, Props>(function Conver
       if (!runs.length) continue;
       const len = Math.min(...runs.map((r) => r.bestTrue.length));
       const traces = runs.map((r) =>
-        mode === "regret" ? regretTrace(r.bestTrue, fStar) : r.bestTrue,
+        mode === "regret" ? regretTrace(r.bestTrue, r.fStar ?? fStar) : r.bestTrue,
       );
       const b = traceBands(traces, len);
       out.push({ id, ...b, n: runs.length });
@@ -165,7 +167,7 @@ export const ConvergenceChart = forwardRef<SVGSVGElement, Props>(function Conver
             </text>
           </g>
         )}
-        {mode === "best" && fStar !== null && (
+        {mode === "best" && fStar !== null && sharedReference && (
           <g>
             <line
               x1={M.l}
